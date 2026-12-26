@@ -183,6 +183,8 @@ namespace {
         CSprite2d::DrawRect(CRect(x - half, y + half, x + half, y - half), color);
     }
 
+    CPlayerPed* GetPlayerDrivingCar();
+
     // Prueba visual por etapas: dibuja solo los tres paneles, sin llamar a CFont.
     void DrawTransmissionHudPanels() {
         CPlayerPed* player = GetPlayerDrivingCar();
