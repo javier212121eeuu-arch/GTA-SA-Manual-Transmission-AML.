@@ -2,6 +2,7 @@
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
+#include <aml-psdk/game_sa/other/HandlingData.h>
 #include <aml-psdk/game_sa/engine/Font.h>
 #include <aml-psdk/game_sa/engine/RsGlobal.h>
 #include <aml-psdk/gta_base/Rect.h>
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -29,6 +31,10 @@ namespace {
 
     mt::Transmission g_transmission;
     CVehicle* g_lastVehicle = nullptr;
+    using TransmissionAccelerationFn = float (*)(cTransmission*, const float&,
+        unsigned char&, float&, const float&, float*, float*, unsigned char, unsigned char);
+    TransmissionAccelerationFn g_originalCalculateDriveAcceleration = nullptr;
+    std::chrono::steady_clock::time_point g_shiftCutUntil;
 
     // Posicion y tamano normalizados para adaptarse a distintas resoluciones.
     float g_centerX = 0.88f;
@@ -191,15 +197,86 @@ namespace {
         }
     }
 
+    void StartShiftCut() {
+        g_shiftCutUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(110);
+    }
+
     void ShiftUp() {
-        g_transmission.ShiftUp();
+        if (g_transmission.ShiftUp() == mt::ShiftResult::Changed) StartShiftCut();
     }
 
     void ShiftDown() {
         CPlayerPed* player = GetPlayerDrivingCar();
         if (!player) return;
         const float speedKmh = player->m_pVehicle->GetSpeedKmh();
-        g_transmission.ShiftDown(speedKmh);
+        if (g_transmission.ShiftDown(speedKmh) == mt::ShiftResult::Changed) StartShiftCut();
+    }
+
+    float HookCalculateDriveAcceleration(cTransmission* transmission, const float& gasPedal,
+        unsigned char& currentGear, float& gearChangeCount, const float& velocity,
+        float* engineRevs, float* engineForce, unsigned char wheelsOnGround,
+        unsigned char handlingCheat) {
+        if (!g_originalCalculateDriveAcceleration) return 0.0f;
+
+        CPlayerPed* player = GetPlayerDrivingCar();
+        CVehicle* vehicle = player ? player->m_pVehicle : nullptr;
+        if (!vehicle || !vehicle->m_pHandlingData ||
+            transmission != &vehicle->m_pHandlingData->m_transmissionData ||
+            &gasPedal != &vehicle->m_fGasPedal) {
+            return g_originalCalculateDriveAcceleration(transmission, gasPedal, currentGear,
+                gearChangeCount, velocity, engineRevs, engineForce, wheelsOnGround, handlingCheat);
+        }
+
+        const mt::Gear selected = g_transmission.CurrentGear();
+        unsigned char forcedGear = 1;
+        if (selected == mt::Gear::Reverse) {
+            forcedGear = 0;
+        } else if (selected != mt::Gear::Neutral) {
+            forcedGear = static_cast<unsigned char>(selected);
+        }
+
+        if (selected != mt::Gear::Reverse && forcedGear > transmission->m_nNumberOfGears) {
+            forcedGear = transmission->m_nNumberOfGears;
+        }
+        if (forcedGear > transmission->m_nNumberOfGears) forcedGear = 1;
+
+        currentGear = forcedGear;
+        tTransmissionGear& ratio = transmission->m_aGears[forcedGear];
+        const float savedChangeUp = ratio.m_fChangeUpVelocity;
+        const float savedChangeDown = ratio.m_fChangeDownVelocity;
+
+        // Bloquea temporalmente el cambio automatico solo durante el calculo
+        // del vehiculo del jugador; los demas vehiculos conservan su transmision.
+        ratio.m_fChangeUpVelocity = FLT_MAX;
+        ratio.m_fChangeDownVelocity = -FLT_MAX;
+
+        const bool neutral = selected == mt::Gear::Neutral;
+        const float manualThrottle = selected == mt::Gear::Reverse
+            ? -std::fabs(gasPedal) : gasPedal;
+        const float acceleration = g_originalCalculateDriveAcceleration(
+            transmission, manualThrottle, currentGear, gearChangeCount, velocity,
+            engineRevs, engineForce, neutral ? 0 : wheelsOnGround, handlingCheat);
+
+        ratio.m_fChangeUpVelocity = savedChangeUp;
+        ratio.m_fChangeDownVelocity = savedChangeDown;
+
+        if (neutral) return 0.0f;
+        if (std::chrono::steady_clock::now() < g_shiftCutUntil) return 0.0f;
+        return acceleration;
+    }
+
+    bool InstallTransmissionHook() {
+        const char* symbol =
+            "_ZN13cTransmission26CalculateDriveAccelerationERKfRhRfS1_PfS4_hh";
+        void* address = GetMainLibrarySymbol(symbol);
+        void* trampoline = nullptr;
+        if (!address || !aml->Hook(address,
+            reinterpret_cast<void*>(HookCalculateDriveAcceleration), &trampoline)) {
+            return false;
+        }
+        g_originalCalculateDriveAcceleration =
+            reinterpret_cast<TransmissionAccelerationFn>(trampoline);
+        return g_originalCalculateDriveAcceleration != nullptr;
     }
 
     void HandleTouch(int actionType, int trackNum, int x, int y) {
@@ -295,12 +372,18 @@ ON_MOD_LOAD() {
         HandleTouch(actionType, trackNum, x, y);
     };
 
+    InstallTransmissionHook();
+
     Events::gameProcessEvent += []() {
         CPlayerPed* player = GetPlayerDrivingCar();
         CVehicle* vehicle = player ? player->m_pVehicle : nullptr;
         if (vehicle != g_lastVehicle) {
             g_lastVehicle = vehicle;
             g_transmission.Reset();
+            const unsigned char availableGears =
+                (vehicle && vehicle->m_pHandlingData)
+                    ? vehicle->m_pHandlingData->m_transmissionData.m_nNumberOfGears : 5;
+            g_transmission.SetMaxForwardGears(availableGears);
             g_pressedFinger = -1;
             g_pressedControl = CONTROL_NONE;
         }
