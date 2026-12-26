@@ -66,7 +66,9 @@ namespace {
         while (length > 1 && g_configDirectory[length - 1] == '/') {
             g_configDirectory[--length] = '\\0';
         }
-        std::snprintf(g_configDirectory, sizeof(g_configDirectory), "%s/ManualTransmission", g_configDirectory);
+        char directory[512];
+        std::snprintf(directory, sizeof(directory), "%s/ManualTransmission", g_configDirectory);
+        std::snprintf(g_configDirectory, sizeof(g_configDirectory), "%s", directory);
         if (!EnsureDirectory(g_configDirectory)) return;
         std::snprintf(g_configFile, sizeof(g_configFile), "%s/config.ini", g_configDirectory);
     }
