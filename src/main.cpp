@@ -10,6 +10,7 @@
 #include <aml-psdk/gta_base/RGBA.h>
 
 #include "Transmission.h"
+#include "ShiftSound.h"
 
 #include <algorithm>
 #include <chrono>
@@ -254,6 +255,7 @@ namespace {
     }
 
     void StartShiftCut() {
+        shiftsound::Play();
         g_shiftCutUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(110);
         __android_log_print(ANDROID_LOG_DEBUG, "ManualTransmission", "Cambio solicitado: %s",
             mt::Transmission::GearLabel(g_transmission.CurrentGear()));
@@ -447,6 +449,17 @@ ON_MOD_LOAD() {
 
     WriteDiagnostic("Evento tactil registrado");
     InstallTransmissionHook();
+
+    PrepareConfigPath();
+    if (g_configDirectory[0]) {
+        char wav[700] = {};
+        std::snprintf(wav, sizeof(wav), "%s/cambio.wav", g_configDirectory);
+        WriteDiagnostic(shiftsound::Init(wav)
+            ? "Sonido de cambio cargado"
+            : "Sin sonido: revisar cambio.wav (WAV PCM 16-bit mono 44100 Hz)");
+    } else {
+        WriteDiagnostic("Sin sonido: no se pudo preparar la carpeta de configuracion");
+    }
 
     Events::gameProcessEvent += []() {
         CPlayerPed* player = GetPlayerDrivingCar();
