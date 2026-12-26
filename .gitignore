@@ -1,0 +1,9 @@
+.gradle/
+build/
+obj/
+libs/
+.externalNativeBuild/
+*.so
+*.o
+*.a
+*.log
