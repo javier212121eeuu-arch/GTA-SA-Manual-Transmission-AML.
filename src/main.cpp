@@ -88,7 +88,7 @@ namespace {
                 g_configDirectory);
             FILE* file = std::fopen(logPath, "a");
             if (file) {
-                std::fprintf(file, "[ManualTransmission] %s\\n", message);
+                std::fprintf(file, "[ManualTransmission] %s\n", message);
                 std::fflush(file);
                 std::fclose(file);
             }
