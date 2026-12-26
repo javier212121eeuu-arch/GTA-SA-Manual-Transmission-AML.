@@ -1,11 +1,306 @@
 #include <mod/amlmod.h>
+#include <aml-psdk/game_sa/Events.h>
+#include <aml-psdk/game_sa/entity/PlayerPed.h>
+#include <aml-psdk/game_sa/entity/Vehicle.h>
+#include <aml-psdk/game_sa/engine/Font.h>
+#include <aml-psdk/game_sa/engine/RsGlobal.h>
+#include <aml-psdk/gta_base/Rect.h>
+#include <aml-psdk/gta_base/RGBA.h>
 
 #include "Transmission.h"
 
-#define MT_VERSION "0.1.0"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <sys/stat.h>
+#include <sys/types.h>
 
-MYMOD(net.jhonny.manualtransmission, Manual Transmission, 0.1.0, Jhonny)
+#define MT_VERSION "0.2.0"
+MYMOD(net.jhonny.manualtransmission, Manual Transmission, 0.2.0, Jhonny)
 
-// Primera etapa: validar que el plugin AML carga y que el núcleo de la caja
-// compila. La integración con eventos, vehículo y controles táctiles se añade
-// después de confirmar las APIs reales del AML-PSDK para GTA SA Android.
+namespace {
+    constexpr int kTouchUp = 1;
+    constexpr int kTouchDown = 2;
+    constexpr int kTouchMove = 3;
+
+    enum TouchControl { CONTROL_NONE = 0, CONTROL_UP = 1, CONTROL_GEAR = 2, CONTROL_DOWN = 3 };
+
+    mt::Transmission g_transmission;
+    CVehicle* g_lastVehicle = nullptr;
+
+    // Posicion y tamano normalizados para adaptarse a distintas resoluciones.
+    float g_centerX = 0.88f;
+    float g_topY = 0.53f;
+    float g_buttonSize = 0.075f;
+    bool g_layoutLoaded = false;
+    bool g_editMode = false;
+
+    char g_configDirectory[512] = {};
+    char g_configFile[640] = {};
+
+    int g_pressedFinger = -1;
+    int g_pressedControl = CONTROL_NONE;
+    bool g_dragMoved = false;
+    float g_pressX = 0.0f;
+    float g_pressY = 0.0f;
+    float g_startCenterX = 0.0f;
+    float g_startTopY = 0.0f;
+    std::chrono::steady_clock::time_point g_pressStarted;
+
+    bool EnsureDirectory(const char* path) {
+        struct stat st {};
+        if (stat(path, &st) == 0) return S_ISDIR(st.st_mode);
+        if (mkdir(path, 0775) == 0) return true;
+        return false;
+    }
+
+    void PrepareConfigPath() {
+        if (g_configFile[0]) return;
+        const char* config = (aml != nullptr) ? aml->GetConfigPath() : nullptr;
+        if (!config || !*config) return;
+
+        std::snprintf(g_configDirectory, sizeof(g_configDirectory), "%s", config);
+        size_t length = std::strlen(g_configDirectory);
+        while (length > 1 && g_configDirectory[length - 1] == '/') {
+            g_configDirectory[--length] = '\\0';
+        }
+        std::snprintf(g_configDirectory, sizeof(g_configDirectory), "%s/ManualTransmission", g_configDirectory);
+        if (!EnsureDirectory(g_configDirectory)) return;
+        std::snprintf(g_configFile, sizeof(g_configFile), "%s/config.ini", g_configDirectory);
+    }
+
+    void LoadLayout(float screenWidth, float screenHeight) {
+        if (g_layoutLoaded) return;
+        g_layoutLoaded = true;
+        PrepareConfigPath();
+        if (!g_configFile[0]) return;
+
+        FILE* file = std::fopen(g_configFile, "r");
+        if (!file) return;
+
+        float centerX = g_centerX;
+        float topY = g_topY;
+        float buttonSize = g_buttonSize;
+        if (std::fscanf(file, "%f %f %f", &centerX, &topY, &buttonSize) == 3 &&
+            std::isfinite(centerX) && std::isfinite(topY) && std::isfinite(buttonSize)) {
+            g_centerX = std::max(0.12f, std::min(0.96f, centerX));
+            g_topY = std::max(0.05f, std::min(0.78f, topY));
+            g_buttonSize = std::max(0.055f, std::min(0.12f, buttonSize));
+        }
+        std::fclose(file);
+        (void)screenWidth;
+        (void)screenHeight;
+    }
+
+    void SaveLayout() {
+        PrepareConfigPath();
+        if (!g_configFile[0]) return;
+        FILE* file = std::fopen(g_configFile, "w");
+        if (!file) return;
+        std::fprintf(file, "%.5f %.5f %.5f\\n", g_centerX, g_topY, g_buttonSize);
+        std::fclose(file);
+    }
+
+    struct HudGeometry {
+        float x;
+        float plusY;
+        float gearY;
+        float minusY;
+        float button;
+        float gear;
+    };
+
+    HudGeometry GetGeometry(float screenWidth, float screenHeight) {
+        const float unit = screenHeight * g_buttonSize;
+        const float gap = unit * 0.16f;
+        const float gearSize = unit * 0.76f;
+        HudGeometry g {};
+        g.x = screenWidth * g_centerX;
+        g.plusY = screenHeight * g_topY + unit * 0.5f;
+        g.gearY = g.plusY + unit * 0.5f + gap + gearSize * 0.5f;
+        g.minusY = g.gearY + gearSize * 0.5f + gap + unit * 0.5f;
+        g.button = unit;
+        g.gear = gearSize;
+        return g;
+    }
+
+    bool Hit(float x, float y, float centerX, float centerY, float size) {
+        const float half = size * 0.5f;
+        return x >= centerX - half && x <= centerX + half &&
+               y >= centerY - half && y <= centerY + half;
+    }
+
+    void DrawPanel(float x, float y, float size, const CRGBA& color) {
+        const float half = size * 0.5f;
+        CSprite2d::DrawRect(CRect(x - half, y + half, x + half, y - half), color);
+    }
+
+    void DrawLabel(float x, float y, const char* label, float scale, const CRGBA& color) {
+        CFont::SetOrientation(ALIGN_CENTER);
+        CFont::SetColor(color);
+        CFont::SetBackground(false, false);
+        CFont::SetProportional(true);
+        CFont::SetScale(0.72f * scale, 0.72f * scale);
+        CFont::SetWrapx(static_cast<float>(RsGlobal.maximumWidth));
+        CFont::PrintString(x, y, label);
+    }
+
+    CPlayerPed* GetPlayerDrivingCar() {
+        CPlayerPed* player = FindPlayerPed(-1);
+        if (!player || !player->bInVehicle || !player->m_pVehicle) return nullptr;
+        if (!player->m_pVehicle->IsAutomobile()) return nullptr;
+        return player;
+    }
+
+    void DrawTransmissionHud() {
+        CPlayerPed* player = GetPlayerDrivingCar();
+        if (!player) return;
+
+        const float screenWidth = static_cast<float>(RsGlobal.maximumWidth);
+        const float screenHeight = static_cast<float>(RsGlobal.maximumHeight);
+        if (screenWidth <= 0.0f || screenHeight <= 0.0f) return;
+
+        LoadLayout(screenWidth, screenHeight);
+        const HudGeometry g = GetGeometry(screenWidth, screenHeight);
+        const float fontScale = screenHeight / 448.0f;
+
+        const CRGBA panel(12, 17, 24, 220);
+        const CRGBA accent(40, 190, 255, 245);
+        const CRGBA gearColor = g_transmission.CurrentGear() == mt::Gear::Reverse
+            ? CRGBA(255, 85, 70, 255)
+            : (g_transmission.CurrentGear() == mt::Gear::Neutral
+                ? CRGBA(245, 205, 75, 255) : CRGBA(245, 250, 255, 255));
+
+        DrawPanel(g.x, g.plusY, g.button, panel);
+        DrawPanel(g.x, g.gearY, g.gear, CRGBA(5, 9, 14, 235));
+        DrawPanel(g.x, g.minusY, g.button, panel);
+
+        DrawLabel(g.x, g.plusY - 0.34f * g.button, "+", fontScale, accent);
+        DrawLabel(g.x, g.gearY - 0.27f * g.gear,
+                  mt::Transmission::GearLabel(g_transmission.CurrentGear()),
+                  fontScale * 1.12f, gearColor);
+        DrawLabel(g.x, g.minusY - 0.34f * g.button, "-", fontScale, accent);
+
+        if (g_editMode) {
+            DrawLabel(g.x, g.minusY + g.button * 0.62f, "EDIT", fontScale * 0.62f,
+                      CRGBA(255, 190, 55, 255));
+        }
+    }
+
+    void ShiftUp() {
+        g_transmission.ShiftUp();
+    }
+
+    void ShiftDown() {
+        CPlayerPed* player = GetPlayerDrivingCar();
+        if (!player) return;
+        const float speedKmh = player->m_pVehicle->GetSpeedKmh();
+        g_transmission.ShiftDown(speedKmh);
+    }
+
+    void HandleTouch(int actionType, int trackNum, int x, int y) {
+        CPlayerPed* player = GetPlayerDrivingCar();
+        if (!player) {
+            g_pressedFinger = -1;
+            g_pressedControl = CONTROL_NONE;
+            return;
+        }
+
+        const float screenWidth = static_cast<float>(RsGlobal.maximumWidth);
+        const float screenHeight = static_cast<float>(RsGlobal.maximumHeight);
+        if (screenWidth <= 0.0f || screenHeight <= 0.0f) return;
+
+        LoadLayout(screenWidth, screenHeight);
+        const HudGeometry g = GetGeometry(screenWidth, screenHeight);
+        const float tx = static_cast<float>(x);
+        const float ty = static_cast<float>(y);
+
+        if (actionType == kTouchDown) {
+            if (g_pressedFinger != -1) return;
+
+            int control = CONTROL_NONE;
+            if (Hit(tx, ty, g.x, g.plusY, g.button)) control = CONTROL_UP;
+            else if (Hit(tx, ty, g.x, g.gearY, g.gear)) control = CONTROL_GEAR;
+            else if (Hit(tx, ty, g.x, g.minusY, g.button)) control = CONTROL_DOWN;
+            if (control == CONTROL_NONE) return;
+
+            g_pressedFinger = trackNum;
+            g_pressedControl = control;
+            g_pressX = tx;
+            g_pressY = ty;
+            g_startCenterX = g_centerX;
+            g_startTopY = g_topY;
+            g_pressStarted = std::chrono::steady_clock::now();
+            g_dragMoved = false;
+
+            if (!g_editMode && control == CONTROL_UP) ShiftUp();
+            if (!g_editMode && control == CONTROL_DOWN) ShiftDown();
+            return;
+        }
+
+        if (g_pressedFinger != trackNum || g_pressedControl == CONTROL_NONE) return;
+
+        if (actionType == kTouchMove) {
+            const float dx = tx - g_pressX;
+            const float dy = ty - g_pressY;
+            if (dx * dx + dy * dy > 100.0f) g_dragMoved = true;
+
+            if (g_editMode && g_dragMoved) {
+                g_centerX = std::max(0.12f, std::min(0.96f,
+                    g_startCenterX + dx / screenWidth));
+                g_topY = std::max(0.05f, std::min(0.78f,
+                    g_startTopY + dy / screenHeight));
+            }
+            return;
+        }
+
+        if (actionType == kTouchUp) {
+            const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::steady_clock::now() - g_pressStarted).count();
+
+            if (g_editMode) {
+                if (g_dragMoved) {
+                    SaveLayout();
+                } else if (g_pressedControl == CONTROL_UP) {
+                    g_buttonSize = std::min(0.12f, g_buttonSize + 0.005f);
+                    SaveLayout();
+                } else if (g_pressedControl == CONTROL_DOWN) {
+                    g_buttonSize = std::max(0.055f, g_buttonSize - 0.005f);
+                    SaveLayout();
+                } else if (g_pressedControl == CONTROL_GEAR) {
+                    g_editMode = false;
+                    SaveLayout();
+                }
+            } else if (g_pressedControl == CONTROL_GEAR && held >= 500) {
+                g_editMode = true;
+            }
+
+            g_pressedFinger = -1;
+            g_pressedControl = CONTROL_NONE;
+            g_dragMoved = false;
+        }
+    }
+}
+
+ON_MOD_LOAD() {
+    Events::drawHudEvent += []() {
+        DrawTransmissionHud();
+    };
+
+    Events::touchScreenEvent += [](int actionType, int trackNum, int x, int y) {
+        HandleTouch(actionType, trackNum, x, y);
+    };
+
+    Events::gameProcessEvent += []() {
+        CPlayerPed* player = GetPlayerDrivingCar();
+        CVehicle* vehicle = player ? player->m_pVehicle : nullptr;
+        if (vehicle != g_lastVehicle) {
+            g_lastVehicle = vehicle;
+            g_transmission.Reset();
+            g_pressedFinger = -1;
+            g_pressedControl = CONTROL_NONE;
+        }
+    };
+}
