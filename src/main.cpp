@@ -80,6 +80,22 @@ namespace {
         std::snprintf(g_configFile, sizeof(g_configFile), "%s/config.ini", g_configDirectory);
     }
 
+    void WriteDiagnostic(const char* message) {
+        PrepareConfigPath();
+        if (g_configDirectory[0]) {
+            char logPath[700] = {};
+            std::snprintf(logPath, sizeof(logPath), "%s/ManualTransmission.log",
+                g_configDirectory);
+            FILE* file = std::fopen(logPath, "a");
+            if (file) {
+                std::fprintf(file, "[ManualTransmission] %s\\n", message);
+                std::fflush(file);
+                std::fclose(file);
+            }
+        }
+        __android_log_print(ANDROID_LOG_INFO, "ManualTransmission", "%s", message);
+    }
+
     void LoadLayout(float screenWidth, float screenHeight) {
         if (g_layoutLoaded) return;
         g_layoutLoaded = true;
@@ -280,15 +296,15 @@ namespace {
         void* trampoline = nullptr;
         if (!address || !aml->Hook(address,
             reinterpret_cast<void*>(HookCalculateDriveAcceleration), &trampoline)) {
-            __android_log_print(ANDROID_LOG_ERROR, "ManualTransmission",
-                "No se pudo instalar el hook de CalculateDriveAcceleration");
+            WriteDiagnostic("ERROR: no se pudo instalar CalculateDriveAcceleration");
             return false;
         }
         g_originalCalculateDriveAcceleration =
             reinterpret_cast<TransmissionAccelerationFn>(trampoline);
         const bool installed = g_originalCalculateDriveAcceleration != nullptr;
-        __android_log_print(installed ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR,
-            "ManualTransmission", "Hook de transmision %s", installed ? "instalado" : "sin trampoline");
+        WriteDiagnostic(installed
+            ? "Hook CalculateDriveAcceleration instalado"
+            : "ERROR: hook sin trampoline");
         return installed;
     }
 
@@ -320,6 +336,7 @@ namespace {
 
             g_pressedFinger = trackNum;
             g_pressedControl = control;
+            WriteDiagnostic("Control tactil del HUD detectado");
             g_pressX = tx;
             g_pressY = ty;
             g_startCenterX = g_centerX;
@@ -377,19 +394,24 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    // HUD temporalmente desactivado para aislar el cierre en CFont::SetColor.
-    // Se reactivará después de corregir y validar la inicialización de CFont.
+    // HUD desactivado: los registros anteriores ubican el cierre en CFont::SetColor.
+    // No reactivar el dibujo hasta validar la inicializacion segura de CFont.
+    WriteDiagnostic("Inicio de ON_MOD_LOAD; HUD desactivado por seguridad");
 
     Events::touchScreenEvent += [](int actionType, int trackNum, int x, int y) {
         HandleTouch(actionType, trackNum, x, y);
     };
 
+    WriteDiagnostic("Evento tactil registrado");
     InstallTransmissionHook();
 
     Events::gameProcessEvent += []() {
         CPlayerPed* player = GetPlayerDrivingCar();
         CVehicle* vehicle = player ? player->m_pVehicle : nullptr;
         if (vehicle != g_lastVehicle) {
+            WriteDiagnostic(vehicle
+                ? "Cambio de vehiculo: jugador dentro de un automovil"
+                : "Cambio de vehiculo: jugador fuera de un automovil");
             g_lastVehicle = vehicle;
             g_transmission.Reset();
             const unsigned char availableGears =
