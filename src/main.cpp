@@ -377,9 +377,8 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    Events::drawHudEvent += []() {
-        DrawTransmissionHud();
-    };
+    // HUD temporalmente desactivado para aislar el cierre en CFont::SetColor.
+    // Se reactivará después de corregir y validar la inicialización de CFont.
 
     Events::touchScreenEvent += [](int actionType, int trackNum, int x, int y) {
         HandleTouch(actionType, trackNum, x, y);
