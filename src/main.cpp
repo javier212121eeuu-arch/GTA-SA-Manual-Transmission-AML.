@@ -64,9 +64,9 @@ namespace {
         std::snprintf(current, sizeof(current), "%s", path);
 
         for (size_t i = 1; i <= length; ++i) {
-            if (current[i] != '/' && current[i] != '\\0') continue;
+            if (current[i] != '/' && current[i] != '\0') continue;
             const char saved = current[i];
-            current[i] = '\\0';
+            current[i] = '\0';
             if (current[0]) {
                 struct stat st {};
                 if (stat(current, &st) != 0) {
