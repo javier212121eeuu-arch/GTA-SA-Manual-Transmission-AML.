@@ -1,4 +1,5 @@
 #include <mod/amlmod.h>
+#include <android/log.h>
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
@@ -199,6 +200,8 @@ namespace {
 
     void StartShiftCut() {
         g_shiftCutUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(110);
+        __android_log_print(ANDROID_LOG_DEBUG, "ManualTransmission", "Cambio solicitado: %s",
+            mt::Transmission::GearLabel(g_transmission.CurrentGear()));
     }
 
     void ShiftUp() {
@@ -209,7 +212,12 @@ namespace {
         CPlayerPed* player = GetPlayerDrivingCar();
         if (!player) return;
         const float speedKmh = player->m_pVehicle->GetSpeedKmh();
-        if (g_transmission.ShiftDown(speedKmh) == mt::ShiftResult::Changed) StartShiftCut();
+        const mt::ShiftResult result = g_transmission.ShiftDown(speedKmh);
+        if (result == mt::ShiftResult::Changed) StartShiftCut();
+        else if (result == mt::ShiftResult::ReverseBlocked) {
+            __android_log_print(ANDROID_LOG_INFO, "ManualTransmission",
+                "Reversa bloqueada: velocidad %.1f km/h", speedKmh);
+        }
     }
 
     float HookCalculateDriveAcceleration(cTransmission* transmission, const float& gasPedal,
@@ -272,11 +280,16 @@ namespace {
         void* trampoline = nullptr;
         if (!address || !aml->Hook(address,
             reinterpret_cast<void*>(HookCalculateDriveAcceleration), &trampoline)) {
+            __android_log_print(ANDROID_LOG_ERROR, "ManualTransmission",
+                "No se pudo instalar el hook de CalculateDriveAcceleration");
             return false;
         }
         g_originalCalculateDriveAcceleration =
             reinterpret_cast<TransmissionAccelerationFn>(trampoline);
-        return g_originalCalculateDriveAcceleration != nullptr;
+        const bool installed = g_originalCalculateDriveAcceleration != nullptr;
+        __android_log_print(installed ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR,
+            "ManualTransmission", "Hook de transmision %s", installed ? "instalado" : "sin trampoline");
+        return installed;
     }
 
     void HandleTouch(int actionType, int trackNum, int x, int y) {
