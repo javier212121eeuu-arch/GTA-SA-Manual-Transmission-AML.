@@ -35,12 +35,14 @@ public:
 
     // Permite restablecer la caja al entrar/salir de un vehículo.
     void Reset();
+    void SetMaxForwardGears(std::uint8_t count);
 
     static const char* GearLabel(Gear gear);
 
 private:
     TransmissionConfig config_;
     Gear gear_ = Gear::Neutral;
+    std::uint8_t maxForwardGears_ = 5;
 };
 
 } // namespace mt
