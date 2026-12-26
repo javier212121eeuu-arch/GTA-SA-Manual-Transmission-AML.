@@ -64,7 +64,7 @@ namespace {
         std::snprintf(g_configDirectory, sizeof(g_configDirectory), "%s", config);
         size_t length = std::strlen(g_configDirectory);
         while (length > 1 && g_configDirectory[length - 1] == '/') {
-            g_configDirectory[--length] = '\\0';
+            g_configDirectory[--length] = '\0';
         }
         char directory[512];
         std::snprintf(directory, sizeof(directory), "%s/ManualTransmission", g_configDirectory);
@@ -101,7 +101,7 @@ namespace {
         if (!g_configFile[0]) return;
         FILE* file = std::fopen(g_configFile, "w");
         if (!file) return;
-        std::fprintf(file, "%.5f %.5f %.5f\\n", g_centerX, g_topY, g_buttonSize);
+        std::fprintf(file, "%.5f %.5f %.5f\n", g_centerX, g_topY, g_buttonSize);
         std::fclose(file);
     }
 
