@@ -17,7 +17,7 @@ Gear Transmission::CurrentGear() const {
 }
 
 ShiftResult Transmission::ShiftUp() {
-    if (gear_ == Gear::Fifth) {
+    if (static_cast<int>(gear_) >= static_cast<int>(maxForwardGears_)) {
         return ShiftResult::AlreadyAtLimit;
     }
 
@@ -57,6 +57,15 @@ ShiftResult Transmission::ShiftDown(float speedKmh) {
 
 void Transmission::Reset() {
     gear_ = Gear::Neutral;
+}
+
+void Transmission::SetMaxForwardGears(std::uint8_t count) {
+    if (count < 1) count = 1;
+    if (count > 5) count = 5;
+    maxForwardGears_ = count;
+    if (static_cast<int>(gear_) > static_cast<int>(maxForwardGears_)) {
+        gear_ = static_cast<Gear>(maxForwardGears_);
+    }
 }
 
 const char* Transmission::GearLabel(Gear gear) {
