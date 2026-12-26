@@ -57,10 +57,31 @@ namespace {
     std::chrono::steady_clock::time_point g_pressStarted;
 
     bool EnsureDirectory(const char* path) {
-        struct stat st {};
-        if (stat(path, &st) == 0) return S_ISDIR(st.st_mode);
-        if (mkdir(path, 0775) == 0) return true;
-        return false;
+        if (!path || !*path) return false;
+        char current[512] = {};
+        const size_t length = std::strlen(path);
+        if (length >= sizeof(current)) return false;
+        std::snprintf(current, sizeof(current), "%s", path);
+
+        for (size_t i = 1; i <= length; ++i) {
+            if (current[i] != '/' && current[i] != '\\0') continue;
+            const char saved = current[i];
+            current[i] = '\\0';
+            if (current[0]) {
+                struct stat st {};
+                if (stat(current, &st) != 0) {
+                    if (mkdir(current, 0775) != 0) {
+                        current[i] = saved;
+                        return false;
+                    }
+                } else if (!S_ISDIR(st.st_mode)) {
+                    current[i] = saved;
+                    return false;
+                }
+            }
+            current[i] = saved;
+        }
+        return true;
     }
 
     void PrepareConfigPath() {
@@ -160,6 +181,22 @@ namespace {
     void DrawPanel(float x, float y, float size, const CRGBA& color) {
         const float half = size * 0.5f;
         CSprite2d::DrawRect(CRect(x - half, y + half, x + half, y - half), color);
+    }
+
+    // Prueba visual por etapas: dibuja solo los tres paneles, sin llamar a CFont.
+    void DrawTransmissionHudPanels() {
+        CPlayerPed* player = GetPlayerDrivingCar();
+        if (!player) return;
+
+        const float screenWidth = static_cast<float>(RsGlobal.maximumWidth);
+        const float screenHeight = static_cast<float>(RsGlobal.maximumHeight);
+        if (screenWidth <= 0.0f || screenHeight <= 0.0f) return;
+
+        LoadLayout(screenWidth, screenHeight);
+        const HudGeometry g = GetGeometry(screenWidth, screenHeight);
+        DrawPanel(g.x, g.plusY, g.button, CRGBA(12, 17, 24, 220));
+        DrawPanel(g.x, g.gearY, g.gear, CRGBA(5, 9, 14, 235));
+        DrawPanel(g.x, g.minusY, g.button, CRGBA(12, 17, 24, 220));
     }
 
     void DrawLabel(float x, float y, const char* label, float scale, const CRGBA& color) {
@@ -394,9 +431,13 @@ namespace {
 }
 
 ON_MOD_LOAD() {
-    // HUD desactivado: los registros anteriores ubican el cierre en CFont::SetColor.
-    // No reactivar el dibujo hasta validar la inicializacion segura de CFont.
-    WriteDiagnostic("Inicio de ON_MOD_LOAD; HUD desactivado por seguridad");
+    // Prueba escalonada: recuperar paneles, manteniendo CFont fuera del dibujo.
+    WriteDiagnostic("Inicio de ON_MOD_LOAD; prueba de paneles sin CFont");
+
+    Events::drawHudEvent += []() {
+        DrawTransmissionHudPanels();
+    };
+    WriteDiagnostic("Evento HUD registrado; dibujo de paneles sin texto");
 
     Events::touchScreenEvent += [](int actionType, int trackNum, int x, int y) {
         HandleTouch(actionType, trackNum, x, y);
