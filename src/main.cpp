@@ -11,6 +11,7 @@
 
 #include "Transmission.h"
 #include "ShiftSound.h"
+#include "Rpm.h"
 
 #include <algorithm>
 #include <chrono>
@@ -37,6 +38,9 @@ namespace {
         unsigned char&, float&, const float&, float*, float*, unsigned char, unsigned char);
     TransmissionAccelerationFn g_originalCalculateDriveAcceleration = nullptr;
     std::chrono::steady_clock::time_point g_shiftCutUntil;
+    std::chrono::steady_clock::time_point g_boostUntil;
+    float g_boost = 1.0f;
+    float g_rpm = 0.0f;
 
     // Posicion y tamano normalizados para adaptarse a distintas resoluciones.
     float g_centerX = 0.88f;
@@ -186,6 +190,43 @@ namespace {
 
     CPlayerPed* GetPlayerDrivingCar();
 
+    void DrawBox(float x0, float y0, float x1, float y1, const CRGBA& color) {
+        CSprite2d::DrawRect(CRect(x0, y1, x1, y0), color);
+    }
+
+    // Marcha estilo tablero de 7 segmentos (bits: a b c d e f g).
+    void DrawGear(float cx, float cy, float size, mt::Gear gear, const CRGBA& color) {
+        static const unsigned char digits[] = {0x06, 0x5B, 0x4F, 0x66, 0x6D};
+        unsigned char m = 0x54;                        // n
+        if (gear == mt::Gear::Reverse) m = 0x50;       // r
+        else if (gear != mt::Gear::Neutral) m = digits[static_cast<int>(gear) - 1];
+        const float w = size * 0.22f, h = size * 0.34f, t = size * 0.08f;
+        if (m & 0x01) DrawBox(cx - w, cy - h, cx + w, cy - h + t, color);
+        if (m & 0x02) DrawBox(cx + w - t, cy - h, cx + w, cy, color);
+        if (m & 0x04) DrawBox(cx + w - t, cy, cx + w, cy + h, color);
+        if (m & 0x08) DrawBox(cx - w, cy + h - t, cx + w, cy + h, color);
+        if (m & 0x10) DrawBox(cx - w, cy, cx - w + t, cy + h, color);
+        if (m & 0x20) DrawBox(cx - w, cy - h, cx - w + t, cy, color);
+        if (m & 0x40) DrawBox(cx - w, cy - t * 0.5f, cx + w, cy + t * 0.5f, color);
+    }
+
+    void DrawRpmBar(const HudGeometry& g) {
+        const float top = g.plusY - g.button * 0.5f;
+        const float step = (g.minusY + g.button * 0.5f - top) / 12.0f;
+        const float right = g.x - g.button * 0.65f;
+        const float left = right - g.button * 0.35f;
+        for (int i = 0; i < 12; ++i) {
+            const float level = (i + 1) / 12.0f;
+            CRGBA color(40, 45, 55, 180);
+            if (g_rpm >= level - 0.04f) {
+                color = level > 0.84f ? CRGBA(255, 60, 50, 255)
+                    : (level > 0.6f ? CRGBA(255, 200, 50, 255) : CRGBA(70, 220, 120, 255));
+            }
+            const float y = top + (11 - i) * step;
+            DrawBox(left, y + step * 0.15f, right, y + step, color);
+        }
+    }
+
     // Prueba visual por etapas: dibuja solo los tres paneles, sin llamar a CFont.
     void DrawTransmissionHudPanels() {
         CPlayerPed* player = GetPlayerDrivingCar();
@@ -198,8 +239,19 @@ namespace {
         LoadLayout(screenWidth, screenHeight);
         const HudGeometry g = GetGeometry(screenWidth, screenHeight);
         DrawPanel(g.x, g.plusY, g.button, CRGBA(12, 17, 24, 220));
-        DrawPanel(g.x, g.gearY, g.gear, CRGBA(5, 9, 14, 235));
+        const bool shiftLight = g_rpm >= 0.92f &&
+            static_cast<int>(g_transmission.CurrentGear()) > 0;
+        DrawPanel(g.x, g.gearY, g.gear,
+            shiftLight ? CRGBA(170, 20, 20, 245) : CRGBA(5, 9, 14, 235));
         DrawPanel(g.x, g.minusY, g.button, CRGBA(12, 17, 24, 220));
+
+        const CRGBA white(245, 250, 255, 255);
+        DrawGear(g.x, g.gearY, g.gear, g_transmission.CurrentGear(), white);
+        const float a = g.button * 0.22f, b = g.button * 0.05f;
+        DrawBox(g.x - a, g.plusY - b, g.x + a, g.plusY + b, white);
+        DrawBox(g.x - b, g.plusY - a, g.x + b, g.plusY + a, white);
+        DrawBox(g.x - a, g.minusY - b, g.x + a, g.minusY + b, white);
+        DrawRpmBar(g);
     }
 
     void DrawLabel(float x, float y, const char* label, float scale, const CRGBA& color) {
@@ -262,7 +314,13 @@ namespace {
     }
 
     void ShiftUp() {
-        if (g_transmission.ShiftUp() == mt::ShiftResult::Changed) StartShiftCut();
+        const mt::Gear before = g_transmission.CurrentGear();
+        if (g_transmission.ShiftUp() != mt::ShiftResult::Changed) return;
+        g_boost = 1.0f;
+        if (before == mt::Gear::Neutral) g_boost = mt::LaunchMultiplier(g_rpm);
+        else if (static_cast<int>(before) > 0) g_boost = mt::ShiftMultiplier(g_rpm);
+        g_boostUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+        StartShiftCut();
     }
 
     void ShiftDown() {
@@ -270,7 +328,10 @@ namespace {
         if (!player) return;
         const float speedKmh = player->m_pVehicle->GetSpeedKmh();
         const mt::ShiftResult result = g_transmission.ShiftDown(speedKmh);
-        if (result == mt::ShiftResult::Changed) StartShiftCut();
+        if (result == mt::ShiftResult::Changed) {
+            g_boost = 1.0f;
+            StartShiftCut();
+        }
         else if (result == mt::ShiftResult::ReverseBlocked) {
             __android_log_print(ANDROID_LOG_INFO, "ManualTransmission",
                 "Reversa bloqueada: velocidad %.1f km/h", speedKmh);
@@ -325,9 +386,17 @@ namespace {
         ratio.m_fChangeUpVelocity = savedChangeUp;
         ratio.m_fChangeDownVelocity = savedChangeDown;
 
-        if (neutral) return 0.0f;
-        if (std::chrono::steady_clock::now() < g_shiftCutUntil) return 0.0f;
-        return acceleration;
+        if (neutral) {
+            g_rpm += (std::min(1.0f, std::fabs(gasPedal)) - g_rpm) * 0.08f;
+            return 0.0f;
+        }
+        g_rpm = mt::RpmFraction(velocity, savedChangeUp);
+        const auto now = std::chrono::steady_clock::now();
+        if (now < g_shiftCutUntil) return 0.0f;
+        // Corte: la marcha no empuja mas hasta que el jugador suba.
+        if (selected != mt::Gear::Reverse && forcedGear < transmission->m_nNumberOfGears &&
+            velocity >= savedChangeUp) return 0.0f;
+        return now < g_boostUntil ? acceleration * g_boost : acceleration;
     }
 
     bool InstallTransmissionHook() {
@@ -470,6 +539,8 @@ ON_MOD_LOAD() {
                 : "Cambio de vehiculo: jugador fuera de un automovil");
             g_lastVehicle = vehicle;
             g_transmission.Reset();
+            g_rpm = 0.0f;
+            g_boost = 1.0f;
             const unsigned char availableGears =
                 (vehicle && vehicle->m_pHandlingData)
                     ? vehicle->m_pHandlingData->m_transmissionData.m_nNumberOfGears : 5;
