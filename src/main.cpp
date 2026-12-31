@@ -11,6 +11,7 @@
 
 #include "Transmission.h"
 #include "ShiftSound.h"
+#include "EngineSound.h"
 #include "Rpm.h"
 
 #include <algorithm>
@@ -26,6 +27,8 @@
 MYMOD(net.jhonny.manualtransmission, Manual Transmission, 0.2.0, Jhonny)
 
 namespace {
+    constexpr int kInfernusModel = 411;
+    bool g_engineReady = false;
     constexpr int kTouchUp = 1;
     constexpr int kTouchDown = 2;
     constexpr int kTouchMove = 3;
@@ -530,6 +533,15 @@ ON_MOD_LOAD() {
         WriteDiagnostic("Sin sonido: no se pudo preparar la carpeta de configuracion");
     }
 
+    if (g_configDirectory[0]) {
+        char accel[700] = {}, decel[700] = {};
+        std::snprintf(accel, sizeof(accel), "%s/sonidos/infernus/aceleracion.gin", g_configDirectory);
+        std::snprintf(decel, sizeof(decel), "%s/sonidos/infernus/desaceleracion.gin", g_configDirectory);
+        g_engineReady = enginesound::Init(accel, decel);
+        WriteDiagnostic(g_engineReady ? "Motor del Infernus cargado"
+                                      : "Motor del Infernus no cargado: revisar archivos .gin");
+    }
+
     Events::gameProcessEvent += []() {
         CPlayerPed* player = GetPlayerDrivingCar();
         CVehicle* vehicle = player ? player->m_pVehicle : nullptr;
@@ -547,6 +559,12 @@ ON_MOD_LOAD() {
             g_transmission.SetMaxForwardGears(availableGears);
             g_pressedFinger = -1;
             g_pressedControl = CONTROL_NONE;
+        }
+        if (g_engineReady && vehicle && vehicle->m_nModelIndex == kInfernusModel) {
+            const float pedal = vehicle->m_fGasPedal;
+            const float throttle = g_transmission.CurrentGear() == mt::Gear::Reverse
+                ? std::fabs(pedal) : std::max(0.0f, pedal);
+            enginesound::Update(g_rpm, std::min(1.0f, throttle));
         }
     };
 }

@@ -58,10 +58,14 @@ namespace shiftsound {
         return !g_pcm.empty();
     }
 
-    inline bool Init(const char* wavPath) {
-        if (g_play && g_queue) return true;
-        if (!wavPath || !*wavPath || !LoadWav(wavPath)) return false;
+    inline SLEngineItf g_engine = nullptr;
+    inline SLObjectItf g_mix = nullptr;
+    inline const SLInterfaceID* g_idPlay = nullptr;
+    inline const SLInterfaceID* g_idQueue = nullptr;
 
+    // Un solo motor OpenSL para el cambio y para el sonido del carro.
+    inline bool EnsureEngine() {
+        if (g_engine && g_mix) return true;
         g_openSles = dlopen("libOpenSLES.so", RTLD_NOW);
         if (!g_openSles) return false;
 
@@ -69,15 +73,14 @@ namespace shiftsound {
             dlsym(g_openSles, "slCreateEngine"));
         auto idEngine = static_cast<const SLInterfaceID*>(
             dlsym(g_openSles, "SL_IID_ENGINE"));
-        auto idPlay = static_cast<const SLInterfaceID*>(
+        g_idPlay = static_cast<const SLInterfaceID*>(
             dlsym(g_openSles, "SL_IID_PLAY"));
-        auto idQueue = static_cast<const SLInterfaceID*>(
+        g_idQueue = static_cast<const SLInterfaceID*>(
             dlsym(g_openSles, "SL_IID_ANDROIDSIMPLEBUFFERQUEUE"));
-        if (!create || !idEngine || !idPlay || !idQueue) return false;
+        if (!create || !idEngine || !g_idPlay || !g_idQueue) return false;
 
         SLObjectItf engineObject = nullptr;
         SLObjectItf mixObject = nullptr;
-        SLObjectItf playerObject = nullptr;
         SLEngineItf engine = nullptr;
         if (create(&engineObject, 0, nullptr, 0, nullptr, nullptr) != SL_RESULT_SUCCESS ||
             !engineObject ||
@@ -88,28 +91,40 @@ namespace shiftsound {
             (*mixObject)->Realize(mixObject, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS) {
             return false;
         }
+        g_engine = engine;
+        g_mix = mixObject;
+        return true;
+    }
 
+    // Reproductor PCM 16 bits mono 44100 Hz.
+    inline bool CreatePlayer(SLuint32 buffers, SLPlayItf* play,
+                             SLAndroidSimpleBufferQueueItf* queue) {
         SLDataLocator_AndroidSimpleBufferQueue input = {
-            SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, 1};
+            SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, buffers};
         SLDataFormat_PCM format = {SL_DATAFORMAT_PCM, 1, SL_SAMPLINGRATE_44_1,
             SL_PCMSAMPLEFORMAT_FIXED_16, SL_PCMSAMPLEFORMAT_FIXED_16,
             SL_SPEAKER_FRONT_CENTER, SL_BYTEORDER_LITTLEENDIAN};
         SLDataSource source = {&input, &format};
-        SLDataLocator_OutputMix output = {SL_DATALOCATOR_OUTPUTMIX, mixObject};
+        SLDataLocator_OutputMix output = {SL_DATALOCATOR_OUTPUTMIX, g_mix};
         SLDataSink sink = {&output, nullptr};
-        const SLInterfaceID ids[] = {*idQueue};
+        const SLInterfaceID ids[] = {*g_idQueue};
         const SLboolean required[] = {SL_BOOLEAN_TRUE};
+        SLObjectItf object = nullptr;
+        return (*g_engine)->CreateAudioPlayer(g_engine, &object, &source, &sink, 1, ids,
+                   required) == SL_RESULT_SUCCESS && object &&
+               (*object)->Realize(object, SL_BOOLEAN_FALSE) == SL_RESULT_SUCCESS &&
+               (*object)->GetInterface(object, *g_idPlay, play) == SL_RESULT_SUCCESS &&
+               (*object)->GetInterface(object, *g_idQueue, queue) == SL_RESULT_SUCCESS;
+    }
+
+    inline bool Init(const char* wavPath) {
+        if (g_play && g_queue) return true;
+        if (!wavPath || !*wavPath || !LoadWav(wavPath)) return false;
+        if (!EnsureEngine()) return false;
+
         SLPlayItf play = nullptr;
         SLAndroidSimpleBufferQueueItf queue = nullptr;
-
-        if ((*engine)->CreateAudioPlayer(engine, &playerObject, &source, &sink, 1, ids,
-                required) != SL_RESULT_SUCCESS ||
-            !playerObject ||
-            (*playerObject)->Realize(playerObject, SL_BOOLEAN_FALSE) != SL_RESULT_SUCCESS ||
-            (*playerObject)->GetInterface(playerObject, *idPlay, &play) != SL_RESULT_SUCCESS ||
-            (*playerObject)->GetInterface(playerObject, *idQueue, &queue) != SL_RESULT_SUCCESS) {
-            return false;
-        }
+        if (!CreatePlayer(1, &play, &queue)) return false;
 
         g_play = play;
         g_queue = queue;
