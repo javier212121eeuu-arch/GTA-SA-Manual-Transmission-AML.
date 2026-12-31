@@ -1,5 +1,6 @@
 #pragma once
 // Motor a partir de archivos GIN (Gnsu20) que aporta el usuario. Sin dependencias de Android.
+// Reproduce ciclos completos del motor (marcados en el propio GIN) para no cortar el sonido.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -10,23 +11,18 @@
 namespace engine {
 
 constexpr int kRate = 44100;
-constexpr int kHop = 1024, kFade = 384, kSeek = 320;
+constexpr int kHop = 1024;
 
 struct Sweep {
-    std::vector<int16_t> pcm;      // remuestreado a 44100 Hz
-    std::vector<float> table;      // posicion en pcm para RPM equidistantes
+    std::vector<int16_t> pcm;
+    std::vector<double> mark;      // inicio de cada ciclo, en muestras del GIN
+    std::vector<float> cycleRpm;   // RPM a las que se grabo cada ciclo
     float lo = 0.0f, hi = 0.0f;
-
-    float Position(float rpm) const {
-        const float t = std::max(0.0f, std::min(1.0f, (rpm - lo) / (hi - lo)));
-        const float x = t * static_cast<float>(table.size() - 1);
-        const size_t i = std::min(static_cast<size_t>(x), table.size() - 2);
-        return table[i] + (table[i + 1] - table[i]) * (x - static_cast<float>(i));
-    }
 
     bool Load(const char* path) {
         pcm.clear();
-        table.clear();
+        mark.clear();
+        cycleRpm.clear();
         FILE* f = std::fopen(path, "rb");
         if (!f) return false;
         std::vector<uint8_t> d;
@@ -43,105 +39,101 @@ struct Sweep {
         std::memcpy(&n2, &d[20], 4);
         std::memcpy(&count, &d[24], 4);
         std::memcpy(&rate, &d[28], 4);
-        if (n1 < 1 || n1 > 1000 || n2 > 1000 || rate < 8000 || rate > 48000 ||
+        if (n1 < 1 || n1 > 1000 || n2 < 8 || n2 > 1000 || rate < 8000 || rate > 48000 ||
             count < 8192 || count > 2000000 || !(hi > lo) || !(lo > 0.0f)) return false;
-        size_t p = 32 + (static_cast<size_t>(n1) + 1 + n2 + 1) * 4;
+        const size_t marks = 32 + (static_cast<size_t>(n1) + 1) * 4;
+        size_t p = marks + (static_cast<size_t>(n2) + 1) * 4;
         if (p > d.size()) return false;
 
         // EA-XAS v0: bloques de 19 bytes = 32 muestras.
         static const int c1[4] = {0, 240, 460, 392}, c2[4] = {0, 0, -208, -220};
-        std::vector<int16_t> raw;
-        raw.reserve(count + 32);
-        for (; raw.size() < count && p + 19 <= d.size(); p += 19) {
+        pcm.reserve(count + 32);
+        for (; pcm.size() < count && p + 19 <= d.size(); p += 19) {
             const uint16_t a = static_cast<uint16_t>(d[p] | (d[p + 1] << 8));
             const uint16_t b = static_cast<uint16_t>(d[p + 2] | (d[p + 3] << 8));
             const int k = a & 3, shift = (b & 15) + 8;
             int h2 = static_cast<int16_t>(a & 0xFFF0), h1 = static_cast<int16_t>(b & 0xFFF0);
-            raw.push_back(static_cast<int16_t>(h2));
-            raw.push_back(static_cast<int16_t>(h1));
+            pcm.push_back(static_cast<int16_t>(h2));
+            pcm.push_back(static_cast<int16_t>(h1));
             for (int i = 0; i < 30; ++i) {
                 const uint8_t byte = d[p + 4 + i / 2];
                 const uint32_t nib = (i & 1) ? (byte & 15u) : (byte >> 4u);
                 const int32_t v = static_cast<int32_t>(nib << 28) >> shift;
                 const int s = std::max(-32768,
                     std::min(32767, (v + c1[k] * h1 + c2[k] * h2 + 128) >> 8));
-                raw.push_back(static_cast<int16_t>(s));
+                pcm.push_back(static_cast<int16_t>(s));
                 h2 = h1;
                 h1 = s;
             }
         }
-        if (raw.size() < count) return false;
-        raw.resize(count);
+        if (pcm.size() < count) return false;
+        pcm.resize(count);
 
-        const double step = static_cast<double>(rate) / kRate;
-        const size_t out = static_cast<size_t>((count - 1) / step);
-        pcm.resize(out);
-        for (size_t i = 0; i < out; ++i) {
-            const double x = i * step;
-            const size_t j = static_cast<size_t>(x);
-            pcm[i] = static_cast<int16_t>(raw[j] + (raw[j + 1] - raw[j]) * (x - j));
-        }
-        for (uint32_t i = 0; i <= n1; ++i) {
+        for (uint32_t i = 0; i <= n2; ++i) {
             int32_t v;
-            std::memcpy(&v, &d[32 + i * 4], 4);
-            table.push_back(static_cast<float>(std::max(0.0, std::min<double>(v / step, out - 1.0))));
+            std::memcpy(&v, &d[marks + i * 4], 4);
+            if (v < 0 || v > static_cast<int32_t>(count) ||
+                (!mark.empty() && v <= mark.back())) return false;
+            mark.push_back(v);
         }
+        for (uint32_t i = 0; i < n2; ++i)   // un ciclo = 2 vueltas del ciguenal
+            cycleRpm.push_back(static_cast<float>(120.0 * rate / (mark[i + 1] - mark[i])));
         return true;
+    }
+
+    float At(double x) const {
+        x = std::max(0.0, std::min(x, static_cast<double>(pcm.size() - 2)));
+        const size_t j = static_cast<size_t>(x);
+        return pcm[j] + (pcm[j + 1] - pcm[j]) * static_cast<float>(x - j);
     }
 };
 
-// Granos solapados, alineados por correlacion para evitar chasquidos.
 struct Voice {
     const Sweep* sweep = nullptr;
-    double pos = -1.0;
-    float out[kHop] = {};
+    int cur = -1, next = -1;
     uint32_t seed = 1;
 
-    void Render(float rpm) {
-        const std::vector<int16_t>& s = sweep->pcm;
-        const double rate = std::max(0.25f, std::min(1.6f,
-            rpm / std::max(sweep->lo, std::min(sweep->hi, rpm))));
-        const double need = (kHop + kFade + 2) * rate;
-        const double last = std::max(0.0, s.size() - need - kSeek);
+    // Ciclo grabado mas cercano a las RPM pedidas, variando un poco para que no suene a bucle.
+    int Pick(float rpm, int avoid) {
+        const int n = static_cast<int>(sweep->cycleRpm.size());
+        int best = 1;
+        for (int i = 2; i < n; ++i)
+            if (std::fabs(sweep->cycleRpm[i] - rpm) < std::fabs(sweep->cycleRpm[best] - rpm)) best = i;
         seed = seed * 1103515245u + 12345u;
-        const double jitter = static_cast<int>((seed >> 16) % 1201) - 600;
-        const double target = std::max<double>(kSeek,
-            std::min(last, sweep->Position(rpm) - need * 0.5 + jitter));
-        auto at = [&s](double x) {
-            const size_t j = std::min(static_cast<size_t>(std::max(0.0, x)), s.size() - 2);
-            const float f = static_cast<float>(x - j);
-            return s[j] + (s[j + 1] - s[j]) * f;
-        };
-        double best = target;
-        if (pos >= 0.0) {
-            float bestScore = -1e30f;
-            for (int k = -kSeek; k <= kSeek; k += 4) {
-                float dot = 0.0f, energy = 1.0f;
-                for (int i = 0; i < kFade; i += 4) {
-                    const float a = at(pos + i * rate), b = at(target + k + i * rate);
-                    dot += a * b;
-                    energy += b * b;
-                }
-                const float score = dot / std::sqrt(energy);
-                if (score > bestScore) { bestScore = score; best = target + k; }
-            }
+        // Arriba se varia mas entre ciclos para que una marcha larga no suene fija.
+        const int spread = rpm > sweep->hi * 0.8f ? 5 : 2;
+        int i = std::max(1, std::min(n - 1, best + static_cast<int>((seed >> 16) % (2 * spread + 1)) - spread));
+        if (i == avoid) i = i > 1 ? i - 1 : i + 1;
+        return i;
+    }
+
+    void Advance(float rpm) {
+        cur = next < 0 ? Pick(rpm, -1) : next;
+        next = Pick(rpm, cur);
+    }
+
+    // phase 0..1 dentro del ciclo; el ultimo 20 % se funde con el siguiente.
+    float Sample(double phase) const {
+        const std::vector<double>& m = sweep->mark;
+        float v = sweep->At(m[cur] + phase * (m[cur + 1] - m[cur]));
+        if (phase > 0.8) {
+            const float t = static_cast<float>((phase - 0.8) / 0.2);
+            const float w = sweep->At(m[next] - (1.0 - phase) * (m[next + 1] - m[next]));
+            v += (w - v) * t;
         }
-        for (int i = 0; i < kHop; ++i) {
-            float v = at(best + i * rate);
-            if (pos >= 0.0 && i < kFade) {
-                const float t = static_cast<float>(i) / kFade;
-                v = v * t + at(pos + i * rate) * (1.0f - t);
-            }
-            out[i] = v;
-        }
-        pos = best + kHop * rate;
+        return v;
     }
 };
 
 struct Mixer {
     Sweep accel, decel;
     Voice on, off;
-    float rpm = 0.0f, load = 0.0f, gain = 0.0f;
+    float rpm = 0.0f, load = 1.0f, gain = 0.0f;
+    float cut = 1.0f;          // suaviza el limitador
+    double phase = 0.0;
+    int limiterClock = 0;
+    double wobble = 0.0;
+    float push = 0.0f;         // empuje a fondo: sigue subiendo sin cortar
 
     bool Load(const char* accelPath, const char* decelPath) {
         if (!accel.Load(accelPath) || !decel.Load(decelPath)) return false;
@@ -151,25 +143,54 @@ struct Mixer {
     }
 
     // fraction: 0 ralenti .. 1 corte; throttle: 0..1.
+    // El limitador actua con fraction >= 0.98 (en la ultima marcha main.cpp envia menos).
     void Render(float fraction, float throttle, bool active, int16_t* dest) {
         const float idle = accel.lo, top = accel.hi * 0.97f;
-        const float wanted = idle + std::max(0.0f, std::min(1.0f, fraction)) * (top - idle);
+        fraction = std::max(0.0f, std::min(1.0f, fraction));
+        throttle = std::max(0.0f, std::min(1.0f, throttle));
+        const float wanted = idle + fraction * (top - idle);
         if (rpm <= 0.0f) rpm = wanted;
-        rpm += (wanted - rpm) * 0.3f;
+        const float previousRpm = rpm;
+        rpm += (wanted - rpm) * (wanted > rpm ? 0.25f : 0.12f);
+
+        const bool limiting = active && fraction >= 0.98f && throttle > 0.5f;
+        if (!limiting) limiterClock = 0;
+
+        // Sin acelerador y por encima del rango bajo se usa la grabacion de desaceleracion.
+        const float low = std::max(0.0f, std::min(1.0f, 1.0f - (rpm - decel.lo) / 600.0f));
         const float previousLoad = load, previousGain = gain;
-        // Cerca del ralenti se usa siempre la grabacion de aceleracion.
-        const float wantedLoad = (fraction < 0.08f) ? 1.0f : std::min(1.0f, throttle * 2.0f);
-        load += (wantedLoad - load) * 0.3f;
-        const float level = active ? 0.35f + 0.45f * std::max(0.0f, std::min(1.0f, throttle)) : 0.0f;
-        gain += (level - gain) * 0.25f;
-        on.Render(rpm);
-        off.Render(rpm);
+        load += (std::max(low, std::min(1.0f, throttle * 2.0f)) - load) * 0.2f;
+        const bool pushing = active && !limiting && fraction > 0.85f && throttle > 0.5f;
+        push += ((pushing ? 1.0f : 0.0f) - push) * (pushing ? 0.008f : 0.15f);
+        gain += ((active ? 0.40f + 0.40f * throttle + 0.12f * push : 0.0f) - gain) * 0.25f;
+
         for (int i = 0; i < kHop; ++i) {
             const float t = static_cast<float>(i) / kHop;
+            float r = previousRpm + (rpm - previousRpm) * t;
+            float target = 1.0f;
+            if (limiting) {    // unos 12 cortes por segundo
+                if (limiterClock >= kRate * 50 / 1000) target = 0.3f;
+                if (++limiterClock >= kRate * 85 / 1000) limiterClock = 0;
+            }
+            cut += (target - cut) * 0.006f;
+            r *= (0.94f + 0.06f * cut) * (1.0f + 0.08f * push);
+            // Ligera vibracion de RPM a tope (ultima marcha).
+            wobble += 6.283185307 * 7.0 / kRate;
+            if (wobble > 6.283185307) wobble -= 6.283185307;
+            if (!limiting && fraction > 0.9f) r *= 1.0f + 0.006f * static_cast<float>(std::sin(wobble));
+
+            if (on.cur < 0) { on.Advance(r); off.Advance(r); }
             const float mix = previousLoad + (load - previousLoad) * t;
-            const float g = previousGain + (gain - previousGain) * t;
-            const float v = (on.out[i] * mix + off.out[i] * (1.0f - mix)) * g;
+            const float g = (previousGain + (gain - previousGain) * t) * cut;
+            const float v = (on.Sample(phase) * mix + off.Sample(phase) * (1.0f - mix)) * g;
             dest[i] = static_cast<int16_t>(std::max(-32768.0f, std::min(32767.0f, v)));
+
+            phase += r / (120.0 * kRate);
+            if (phase >= 1.0) {
+                phase -= 1.0;
+                on.Advance(r);
+                off.Advance(r);
+            }
         }
     }
 };
