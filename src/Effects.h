@@ -1,5 +1,5 @@
 #pragma once
-// Efectos cortos: turbo y nitro. Incluir en main.cpp despues de los headers de AML.
+// Efectos cortos: turbo, nitro y derrape. Incluir en main.cpp despues de los headers de AML.
 #include "ShiftSound.h"
 #include <chrono>
 #include <cstdio>
@@ -33,7 +33,7 @@ namespace effects {
         long long Ms() const { return static_cast<long long>(pcm.size()) * 1000 / 88200; }
     };
 
-    inline Clip g_turbo, g_nitro;
+    inline Clip g_turbo, g_nitro, g_skid;
 
     inline long long NowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -60,20 +60,22 @@ namespace effects {
         return g_originalNitro != nullptr;
     }
 
-    // Devuelve cuantos de los 2 sonidos se cargaron.
+    // Devuelve cuantos de los 3 sonidos se cargaron.
     inline int Init(const char* dir) {
         int n = 0;
         n += g_turbo.Load(dir, "turbo.wav");
         n += g_nitro.Load(dir, "nitro.wav");
+        n += g_skid.Load(dir, "derrape.wav");
         return n;
     }
 
     // Llamar una vez por frame. car = nullptr si el jugador no va en un automovil.
-    inline void Update(void* car, bool sporty, float rpm, float throttle, int gear) {
+    inline void Update(void* car, bool sporty, float rpm, float throttle, int gear,
+                       float speedKmh) {
         static float lastThrottle = 0.0f;
         static int lastGear = 0;
-        static long long nitroEnd = 0, lastFrame = 0;
-        static bool nitro = false;
+        static long long nitroEnd = 0, skidEnd = 0, lastFrame = 0;
+        static bool nitro = false, skid = false;
         const long long now = NowMs();
         const bool resumed = now - lastFrame > 300;   // pausa o menu
         lastFrame = now;
@@ -83,8 +85,9 @@ namespace effects {
             lastThrottle = throttle;
             lastGear = gear;
             g_nitroSeen = 0;
-            nitro = false;
+            nitro = skid = false;
             g_nitro.Stop();
+            g_skid.Stop();
             return;
         }
         if (!car) return;
@@ -103,6 +106,16 @@ namespace effects {
             g_nitro.Stop();
         }
         nitro = nitroNow;
+
+        // Aproximacion: arranque en primera a fondo y a poca velocidad.
+        const bool skidNow = gear == 1 && throttle > 0.9f && speedKmh < 25.0f;
+        if (skidNow && (!skid || now >= skidEnd)) {
+            g_skid.Play();
+            skidEnd = now + g_skid.Ms();
+        } else if (!skidNow && skid) {
+            g_skid.Stop();
+        }
+        skid = skidNow;
 
         lastThrottle = throttle;
         lastGear = gear;
