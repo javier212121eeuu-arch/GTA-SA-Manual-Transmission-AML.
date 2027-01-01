@@ -1,0 +1,45 @@
+name: Extract NFS Most Wanted audio banks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [nfs-audio-extraction]
+    paths:
+      - "audio_source/**"
+
+permissions:
+  contents: read
+
+jobs:
+  extract-audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout mod and source archives
+        uses: actions/checkout@v5
+      - name: Install vgmstream build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git pkg-config \
+            libmpg123-dev libvorbis-dev libspeex-dev \
+            libavformat-dev libavcodec-dev libavutil-dev libswresample-dev \
+            nasm libopus-dev ffmpeg
+      - name: Build vgmstream CLI
+        run: |
+          git clone --depth 1 https://github.com/vgmstream/vgmstream.git /tmp/vgmstream
+          cmake -S /tmp/vgmstream -B /tmp/vgmstream/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/vgmstream/build --target vgmstream-cli --parallel 2
+          test -x /tmp/vgmstream/build/cli/vgmstream-cli
+      - name: Extract ABK and GIN banks to WAV
+        run: |
+          python3 tools/extract_nfs_audio.py \
+            --input audio_source \
+            --output dist/NFS-MW-Audio \
+            --vgmstream /tmp/vgmstream/build/cli/vgmstream-cli
+      - name: Upload extracted audio package
+        uses: actions/upload-artifact@v5
+        with:
+          name: NFS-MW-Audio-WAV
+          path: dist/NFS-MW-Audio/
+          if-no-files-found: error
+          retention-days: 30
