@@ -27,7 +27,6 @@
 MYMOD(net.jhonny.manualtransmission, Manual Transmission, 0.2.0, Jhonny)
 
 namespace {
-    constexpr int kInfernusModel = 411;
     bool g_engineReady = false;
     constexpr int kTouchUp = 1;
     constexpr int kTouchDown = 2;
@@ -534,12 +533,8 @@ ON_MOD_LOAD() {
     }
 
     if (g_configDirectory[0]) {
-        char accel[700] = {}, decel[700] = {};
-        std::snprintf(accel, sizeof(accel), "%s/sonidos/infernus/aceleracion.gin", g_configDirectory);
-        std::snprintf(decel, sizeof(decel), "%s/sonidos/infernus/desaceleracion.gin", g_configDirectory);
-        g_engineReady = enginesound::Init(accel, decel);
-        WriteDiagnostic(g_engineReady ? "Motor del Infernus cargado"
-                                      : "Motor del Infernus no cargado: revisar archivos .gin");
+        enginesound::CreateFolders(g_configDirectory);
+        WriteDiagnostic("Carpetas de sonidos por carro preparadas");
     }
 
     Events::gameProcessEvent += []() {
@@ -559,8 +554,14 @@ ON_MOD_LOAD() {
             g_transmission.SetMaxForwardGears(availableGears);
             g_pressedFinger = -1;
             g_pressedControl = CONTROL_NONE;
+            g_engineReady = vehicle && g_configDirectory[0] &&
+                enginesound::Select(vehicle->m_nModelIndex, g_configDirectory);
+            if (vehicle) {
+                WriteDiagnostic(g_engineReady ? "Motor propio cargado para este carro"
+                                              : "Este carro no tiene archivos .gin validos");
+            }
         }
-        if (g_engineReady && vehicle && vehicle->m_nModelIndex == kInfernusModel) {
+        if (g_engineReady && vehicle) {
             const float pedal = vehicle->m_fGasPedal;
             const float throttle = g_transmission.CurrentGear() == mt::Gear::Reverse
                 ? std::fabs(pedal) : std::max(0.0f, pedal);
