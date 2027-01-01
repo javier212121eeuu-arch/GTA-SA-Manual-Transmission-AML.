@@ -95,9 +95,26 @@ def main() -> int:
                     produced = sorted(out_dir.glob(f"{stem}*.wav"))
                     if result.returncode == 0 and produced:
                         decoded += len(produced)
+                        normalized = []
+                        if archive_name.lower() == "shifting":
+                            ready_dir = out_dir / "READY_44100_MONO"
+                            ready_dir.mkdir(parents=True, exist_ok=True)
+                            for wav in produced:
+                                ready_wav = ready_dir / wav.name
+                                converted = run_capture([
+                                    "ffmpeg", "-v", "error", "-y", "-i", str(wav),
+                                    "-ac", "1", "-ar", "44100", "-c:a", "pcm_s16le",
+                                    str(ready_wav)
+                                ])
+                                if converted.returncode == 0 and ready_wav.is_file():
+                                    normalized.append(ready_wav.relative_to(output_root).as_posix())
+                                else:
+                                    failed += 1
+                                    print(f"SHIFT NORMALIZATION FAILED: {wav}")
                         manifest.append({"archive": archive.name, "source": rel.as_posix(),
                                          "status": "decoded", "streams_reported": count,
-                                         "wav_files": [p.name for p in produced]})
+                                         "wav_files": [p.name for p in produced],
+                                         "shift_wav_44100_mono": normalized})
                         print(f"OK: {rel} -> {len(produced)} WAV")
                     else:
                         failed += 1
@@ -111,6 +128,16 @@ def main() -> int:
                f"Original GIN files copied unchanged: {original_gins}\n"
                f"Failed/unsupported banks: {failed}\nManifest: manifest.json\n")
     (args.output / "EXTRACTION_REPORT.txt").write_text(summary, encoding="utf-8")
+    shifting_dir = args.output / "SHIFTING"
+    if shifting_dir.exists():
+        (shifting_dir / "USO_EN_EL_MOD.txt").write_text(
+            "Los archivos de READY_44100_MONO están en PCM 16-bit, mono, 44100 Hz. "
+            "Ese formato coincide con el lector de ShiftSound.h. "
+            "Escoge el efecto de cambio que prefieras y copia una copia con el nombre "
+            "cambio.wav a configs/ManualTransmission/. No se elige un efecto automáticamente "
+            "para no asignar un sonido incorrecto sin escucharlo.\n",
+            encoding="utf-8"
+        )
     print("\n" + summary)
     if decoded == 0:
         print("ERROR: no WAV files were decoded.", file=sys.stderr)
