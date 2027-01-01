@@ -13,6 +13,7 @@
 #include "ShiftSound.h"
 #include "EngineSound.h"
 #include "Rpm.h"
+#include "Effects.h"
 
 #include <algorithm>
 #include <chrono>
@@ -537,6 +538,15 @@ ON_MOD_LOAD() {
         WriteDiagnostic("Carpetas de sonidos por carro preparadas");
     }
 
+    WriteDiagnostic(effects::InstallNitroHook()
+        ? "Hook de nitro instalado" : "ERROR: sin hook de nitro");
+    if (g_configDirectory[0]) {
+        char msg[64];
+        std::snprintf(msg, sizeof(msg), "Efectos cargados: %d de 3",
+            effects::Init(g_configDirectory));
+        WriteDiagnostic(msg);
+    }
+
     Events::gameProcessEvent += []() {
         CPlayerPed* player = GetPlayerDrivingCar();
         CVehicle* vehicle = player ? player->m_pVehicle : nullptr;
@@ -567,5 +577,9 @@ ON_MOD_LOAD() {
                 ? std::fabs(pedal) : std::max(0.0f, pedal);
             enginesound::Update(g_rpm, std::min(1.0f, throttle));
         }
+        const float gas = vehicle ? std::fabs(vehicle->m_fGasPedal) : 0.0f;
+        effects::Update(vehicle, true, g_rpm, std::min(1.0f, gas),
+            static_cast<int>(g_transmission.CurrentGear()),
+            vehicle ? vehicle->GetSpeedKmh() : 0.0f);
     };
 }
