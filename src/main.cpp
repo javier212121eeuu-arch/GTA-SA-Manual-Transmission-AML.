@@ -1,6 +1,7 @@
 #include <mod/amlmod.h>
 #include <android/log.h>
 #include <aml-psdk/game_sa/Events.h>
+#include <aml-psdk/game_sa/audio/AEAudioEntity.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
 #include <aml-psdk/game_sa/other/HandlingData.h>
@@ -40,6 +41,10 @@ namespace {
     using TransmissionAccelerationFn = float (*)(cTransmission*, const float&,
         unsigned char&, float&, const float&, float*, float*, unsigned char, unsigned char);
     TransmissionAccelerationFn g_originalCalculateDriveAcceleration = nullptr;
+    using VehicleEngineFn = void (*)(CAEVehicleAudioEntity*, cVehicleParams&);
+    using CancelVehicleEngineSoundFn = void (*)(CAEVehicleAudioEntity*, i16);
+    VehicleEngineFn g_originalProcessPlayerVehicleEngine = nullptr;
+    CancelVehicleEngineSoundFn g_cancelVehicleEngineSound = nullptr;
     std::chrono::steady_clock::time_point g_shiftCutUntil;
     std::chrono::steady_clock::time_point g_boostUntil;
     float g_boost = 1.0f;
@@ -425,6 +430,54 @@ namespace {
         return installed;
     }
 
+
+    void HookProcessPlayerVehicleEngine(CAEVehicleAudioEntity* self, cVehicleParams& vp) {
+        CPlayerPed* player = FindPlayerPed(-1);
+        if (g_engineReady && vp.pVehicle && player &&
+            player->m_pVehicle == vp.pVehicle &&
+            vp.pVehicle->m_nModelIndex == 411) {
+            if (g_cancelVehicleEngineSound) {
+                for (i16 i = 0; i < 12; ++i)
+                    g_cancelVehicleEngineSound(self, i);
+            }
+            return;
+        }
+        if (g_originalProcessPlayerVehicleEngine)
+            g_originalProcessPlayerVehicleEngine(self, vp);
+    }
+
+    bool InstallPlayerVehicleEngineHook() {
+        constexpr const char* processSymbol =
+            "_ZN21CAEVehicleAudioEntity26ProcessPlayerVehicleEngineER14cVehicleParams";
+        constexpr const char* cancelSymbol =
+            "_ZN21CAEVehicleAudioEntity24CancelVehicleEngineSoundEs";
+        void* processAddress = GetMainLibrarySymbol(processSymbol);
+        void* cancelAddress = GetMainLibrarySymbol(cancelSymbol);
+        if (!processAddress || !cancelAddress) {
+            WriteDiagnostic(!processAddress && !cancelAddress
+                ? "ERROR: faltan simbolos ProcessPlayerVehicleEngine y CancelVehicleEngineSound; hook no instalado"
+                : (!processAddress
+                    ? "ERROR: falta simbolo ProcessPlayerVehicleEngine; hook no instalado"
+                    : "ERROR: falta simbolo CancelVehicleEngineSound; hook no instalado"));
+            return false;
+        }
+
+        g_cancelVehicleEngineSound =
+            reinterpret_cast<CancelVehicleEngineSoundFn>(cancelAddress);
+        void* trampoline = nullptr;
+        if (!aml->Hook(processAddress,
+            reinterpret_cast<void*>(HookProcessPlayerVehicleEngine), &trampoline) ||
+            !trampoline) {
+            g_cancelVehicleEngineSound = nullptr;
+            WriteDiagnostic("ERROR: no se pudo instalar ProcessPlayerVehicleEngine; hook no instalado");
+            return false;
+        }
+        g_originalProcessPlayerVehicleEngine =
+            reinterpret_cast<VehicleEngineFn>(trampoline);
+        WriteDiagnostic("Hook ProcessPlayerVehicleEngine instalado; motor original silenciado solo para Infernus 411 con motor propio activo");
+        return true;
+    }
+
     void HandleTouch(int actionType, int trackNum, int x, int y) {
         CPlayerPed* player = GetPlayerDrivingCar();
         if (!player) {
@@ -525,6 +578,7 @@ ON_MOD_LOAD() {
 
     WriteDiagnostic("Evento tactil registrado");
     InstallTransmissionHook();
+    InstallPlayerVehicleEngineHook();
 
     PrepareConfigPath();
     if (g_configDirectory[0]) {
