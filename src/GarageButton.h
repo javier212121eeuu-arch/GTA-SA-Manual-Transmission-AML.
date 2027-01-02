@@ -30,6 +30,13 @@ namespace garage {
         enginesound::g_active.store(g_motor[i].get());
     }
 
+    // Restaura el motor elegido después de que main.cpp seleccione el vehículo.
+    inline void ApplySelected() {
+        if (g_choice >= 0 && g_choice < kMotors && g_motor[g_choice]) {
+            enginesound::g_active.store(g_motor[g_choice].get());
+        }
+    }
+
     inline void Row(int i, float w, float h, float& x0, float& y0, float& x1, float& y1) {
         x0 = w * 0.32f; x1 = w * 0.68f;
         y0 = h * (0.21f + 0.15f * i); y1 = y0 + h * 0.12f;
