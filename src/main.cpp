@@ -263,16 +263,6 @@ namespace {
         DrawRpmBar(g);
     }
 
-    void DrawLabel(float x, float y, const char* label, float scale, const CRGBA& color) {
-        CFont::SetOrientation(ALIGN_CENTER);
-        CFont::SetColor(color);
-        CFont::SetBackground(false, false);
-        CFont::SetProportional(true);
-        CFont::SetScale(0.72f * scale, 0.72f * scale);
-        CFont::SetWrapx(static_cast<float>(RsGlobal.maximumWidth));
-        CFont::PrintString(x, y, label);
-    }
-
     CPlayerPed* GetPlayerDrivingCar() {
         CPlayerPed* player = FindPlayerPed(-1);
         if (!player || !player->bInVehicle || !player->m_pVehicle) return nullptr;
@@ -280,45 +270,8 @@ namespace {
         return player;
     }
 
-    void DrawTransmissionHud() {
-        CPlayerPed* player = GetPlayerDrivingCar();
-        if (!player) return;
-
-        const float screenWidth = static_cast<float>(RsGlobal.maximumWidth);
-        const float screenHeight = static_cast<float>(RsGlobal.maximumHeight);
-        if (screenWidth <= 0.0f || screenHeight <= 0.0f) return;
-
-        LoadLayout(screenWidth, screenHeight);
-        const HudGeometry g = GetGeometry(screenWidth, screenHeight);
-        const float fontScale = screenHeight / 448.0f;
-
-        const CRGBA panel(12, 17, 24, 220);
-        const CRGBA accent(40, 190, 255, 245);
-        const CRGBA gearColor = g_transmission.CurrentGear() == mt::Gear::Reverse
-            ? CRGBA(255, 85, 70, 255)
-            : (g_transmission.CurrentGear() == mt::Gear::Neutral
-                ? CRGBA(245, 205, 75, 255) : CRGBA(245, 250, 255, 255));
-
-        DrawPanel(g.x, g.plusY, g.button, panel);
-        DrawPanel(g.x, g.gearY, g.gear, CRGBA(5, 9, 14, 235));
-        DrawPanel(g.x, g.minusY, g.button, panel);
-
-        DrawLabel(g.x, g.plusY - 0.34f * g.button, "+", fontScale, accent);
-        DrawLabel(g.x, g.gearY - 0.27f * g.gear,
-                  mt::Transmission::GearLabel(g_transmission.CurrentGear()),
-                  fontScale * 1.12f, gearColor);
-        DrawLabel(g.x, g.minusY - 0.34f * g.button, "-", fontScale, accent);
-
-        if (g_editMode) {
-            DrawLabel(g.x, g.minusY + g.button * 0.62f, "EDIT", fontScale * 0.62f,
-                      CRGBA(255, 190, 55, 255));
-        }
-    }
-
     void StartShiftCut() {
-        CPlayerPed* player = GetPlayerDrivingCar();
-        if (player && player->m_pVehicle &&
-            player->m_pVehicle->m_nModelIndex == 411) {
+        if (GetPlayerDrivingCar()) {
             shiftsound::Play();
         }
         g_shiftCutUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(110);
@@ -436,7 +389,7 @@ namespace {
         CPlayerPed* player = FindPlayerPed(-1);
         if (g_engineReady && vp.pVehicle && player &&
             player->m_pVehicle == vp.pVehicle &&
-            vp.pVehicle->m_nModelIndex == 411) {
+            vp.pVehicle == g_lastVehicle) {
             if (g_cancelVehicleEngineSound) {
                 for (i16 i = 0; i < 12; ++i)
                     g_cancelVehicleEngineSound(self, i);
@@ -475,7 +428,7 @@ namespace {
         }
         g_originalProcessPlayerVehicleEngine =
             reinterpret_cast<VehicleEngineFn>(trampoline);
-        WriteDiagnostic("Hook ProcessPlayerVehicleEngine instalado; motor original silenciado solo para Infernus 411 con motor propio activo");
+        WriteDiagnostic("Hook ProcessPlayerVehicleEngine instalado; motor original silenciado en carros con motor propio");
         return true;
     }
 
@@ -486,7 +439,6 @@ namespace {
         CPlayerPed* player = FindPlayerPed(-1);
         if (vp.pVehicle && player &&
             player->m_pVehicle == vp.pVehicle &&
-            vp.pVehicle->m_nModelIndex == 411 &&
             effects::g_skidNow) {
             self->m_skidSound.StopSound();
             return;
@@ -640,7 +592,7 @@ ON_MOD_LOAD() {
         ? "Hook de nitro instalado" : "ERROR: sin hook de nitro");
     if (g_configDirectory[0]) {
         char msg[64];
-        std::snprintf(msg, sizeof(msg), "Efectos cargados: %d de 3",
+        std::snprintf(msg, sizeof(msg), "Efectos cargados: %d de 7",
             effects::Init(g_configDirectory));
         WriteDiagnostic(msg);
     }
@@ -662,8 +614,7 @@ ON_MOD_LOAD() {
             g_transmission.SetMaxForwardGears(availableGears);
             g_pressedFinger = -1;
             g_pressedControl = CONTROL_NONE;
-            g_engineReady = vehicle && vehicle->m_nModelIndex == 411 &&
-                g_configDirectory[0] &&
+            g_engineReady = vehicle && g_configDirectory[0] &&
                 enginesound::Select(vehicle->m_nModelIndex, g_configDirectory);
             if (vehicle) {
                 WriteDiagnostic(g_engineReady ? "Motor propio cargado para este carro"
@@ -676,8 +627,7 @@ ON_MOD_LOAD() {
                 ? std::fabs(pedal) : std::max(0.0f, pedal);
             enginesound::Update(g_rpm, std::min(1.0f, throttle));
         }
-        CVehicle* effectVehicle = vehicle && vehicle->m_nModelIndex == 411
-            ? vehicle : nullptr;
+        CVehicle* effectVehicle = vehicle;
         const float gas = effectVehicle ? std::fabs(effectVehicle->m_fGasPedal) : 0.0f;
         const bool handbrake = effectVehicle ? effectVehicle->bIsHandbrakeOn : false;
         int surfaceType = -1;
