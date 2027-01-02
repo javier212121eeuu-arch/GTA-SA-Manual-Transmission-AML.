@@ -34,6 +34,7 @@ namespace effects {
     };
 
     inline Clip g_turbo, g_nitro, g_skid;
+    inline bool g_skidNow = false;
 
     inline long long NowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -86,11 +87,16 @@ namespace effects {
             lastGear = gear;
             g_nitroSeen = 0;
             nitro = skid = false;
+            g_skidNow = false;
             g_nitro.Stop();
             g_skid.Stop();
             return;
         }
-        if (!car) return;
+        if (!car) {
+            skid = false;
+            g_skidNow = false;
+            return;
+        }
 
         if (sporty) {
             const bool lifted = lastThrottle > 0.6f && throttle < 0.2f && rpm > 0.45f;
@@ -117,6 +123,7 @@ namespace effects {
             g_skid.Stop();
         }
         skid = skidNow;
+        g_skidNow = skidNow;
 
         lastThrottle = throttle;
         lastGear = gear;
