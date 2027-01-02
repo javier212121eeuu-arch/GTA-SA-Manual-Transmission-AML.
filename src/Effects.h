@@ -33,9 +33,23 @@ namespace effects {
         long long Ms() const { return static_cast<long long>(pcm.size()) * 1000 / 88200; }
     };
 
-    inline Clip g_turbo, g_nitro, g_skid;
+    inline Clip g_turbo, g_nitro;
+    inline Clip g_skids[5];
     inline bool g_skidNow = false;
 
+    inline void StopSkidClips() {
+        for (auto& clip : g_skids) clip.Stop();
+    }
+
+    inline bool IsDirtSurface(int surface) {
+        return surface == 6 ||
+            (surface >= 9 && surface <= 17) ||
+            (surface >= 19 && surface <= 33) ||
+            (surface >= 74 && surface <= 88) ||
+            (surface >= 109 && surface <= 126) ||
+            (surface >= 128 && surface <= 133) ||
+            (surface >= 146 && surface <= 157);
+    }
     inline long long NowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -61,22 +75,27 @@ namespace effects {
         return g_originalNitro != nullptr;
     }
 
-    // Devuelve cuantos de los 3 sonidos se cargaron.
+    // Devuelve cuantos de los 7 sonidos se cargaron.
     inline int Init(const char* dir) {
         int n = 0;
         n += g_turbo.Load(dir, "turbo.wav");
         n += g_nitro.Load(dir, "nitro.wav");
-        n += g_skid.Load(dir, "derrape.wav");
+        for (int i = 0; i < 5; ++i) {
+            char name[24];
+            std::snprintf(name, sizeof(name), "derrape%d.wav", i + 1);
+            n += g_skids[i].Load(dir, name);
+        }
         return n;
     }
 
     // Llamar una vez por frame. car = nullptr si el jugador no va en un automovil.
     inline void Update(void* car, bool sporty, float rpm, float throttle, int gear,
-                       float speedKmh, bool handbrake) {
+                       float speedKmh, bool handbrake, int surfaceType) {
         static float lastThrottle = 0.0f;
         static int lastGear = 0;
         static long long nitroEnd = 0, skidEnd = 0, lastFrame = 0;
-        static bool nitro = false, skid = false;
+        static bool nitro = false, skid = false, skidWasDirt = false;
+        static int nextSkidClip = 0, activeSkidClip = -1;
         const long long now = NowMs();
         const bool resumed = now - lastFrame > 300;   // pausa o menu
         lastFrame = now;
@@ -89,12 +108,17 @@ namespace effects {
             nitro = skid = false;
             g_skidNow = false;
             g_nitro.Stop();
-            g_skid.Stop();
+            StopSkidClips();
+            activeSkidClip = -1;
+            skidWasDirt = false;
             return;
         }
         if (!car) {
             skid = false;
             g_skidNow = false;
+            StopSkidClips();
+            activeSkidClip = -1;
+            skidWasDirt = false;
             return;
         }
 
@@ -116,11 +140,31 @@ namespace effects {
         // Aproximacion: arranque en primera a fondo y a poca velocidad.
         const bool skidNow = (gear == 1 && throttle > 0.9f &&
             speedKmh < 45.0f) || (handbrake && speedKmh > 20.0f);
-        if (skidNow && (!skid || now >= skidEnd)) {
-            g_skid.Play();
-            skidEnd = now + g_skid.Ms();
-        } else if (!skidNow && skid) {
-            g_skid.Stop();
+        const bool dirt = IsDirtSurface(surfaceType);
+        if (!skidNow) {
+            if (skid || activeSkidClip != -1) StopSkidClips();
+            activeSkidClip = -1;
+            skidWasDirt = false;
+        } else {
+            const bool surfaceChanged = skid && dirt != skidWasDirt;
+            if (!skid || surfaceChanged) {
+                StopSkidClips();
+                activeSkidClip = dirt ? 4 : nextSkidClip;
+                if (!dirt) nextSkidClip = (nextSkidClip + 1) % 4;
+                g_skids[activeSkidClip].Play();
+                skidEnd = now + std::max(1LL, g_skids[activeSkidClip].Ms());
+            } else if (now >= skidEnd) {
+                StopSkidClips();
+                if (dirt) {
+                    activeSkidClip = 4;
+                } else {
+                    activeSkidClip = nextSkidClip;
+                    nextSkidClip = (nextSkidClip + 1) % 4;
+                }
+                g_skids[activeSkidClip].Play();
+                skidEnd = now + std::max(1LL, g_skids[activeSkidClip].Ms());
+            }
+            skidWasDirt = dirt;
         }
         skid = skidNow;
         g_skidNow = skidNow;
