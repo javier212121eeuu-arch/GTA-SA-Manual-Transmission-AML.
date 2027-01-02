@@ -310,7 +310,11 @@ namespace {
     }
 
     void StartShiftCut() {
-        shiftsound::Play();
+        CPlayerPed* player = GetPlayerDrivingCar();
+        if (player && player->m_pVehicle &&
+            player->m_pVehicle->m_nModelIndex == 411) {
+            shiftsound::Play();
+        }
         g_shiftCutUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(110);
         __android_log_print(ANDROID_LOG_DEBUG, "ManualTransmission", "Cambio solicitado: %s",
             mt::Transmission::GearLabel(g_transmission.CurrentGear()));
@@ -526,9 +530,14 @@ ON_MOD_LOAD() {
     if (g_configDirectory[0]) {
         char wav[700] = {};
         std::snprintf(wav, sizeof(wav), "%s/cambio.wav", g_configDirectory);
-        WriteDiagnostic(shiftsound::Init(wav)
-            ? "Sonido de cambio cargado"
-            : "Sin sonido: revisar cambio.wav (WAV PCM 16-bit mono 44100 Hz)");
+        if (shiftsound::Init(wav)) {
+            int16_t* samples = reinterpret_cast<int16_t*>(shiftsound::g_pcm.data());
+            const size_t sampleCount = shiftsound::g_pcm.size() / sizeof(int16_t);
+            for (size_t i = 0; i < sampleCount; ++i) samples[i] /= 2;
+            WriteDiagnostic("Sonido de cambio cargado");
+        } else {
+            WriteDiagnostic("Sin sonido: revisar cambio.wav (WAV PCM 16-bit mono 44100 Hz)");
+        }
     } else {
         WriteDiagnostic("Sin sonido: no se pudo preparar la carpeta de configuracion");
     }
@@ -564,7 +573,8 @@ ON_MOD_LOAD() {
             g_transmission.SetMaxForwardGears(availableGears);
             g_pressedFinger = -1;
             g_pressedControl = CONTROL_NONE;
-            g_engineReady = vehicle && g_configDirectory[0] &&
+            g_engineReady = vehicle && vehicle->m_nModelIndex == 411 &&
+                g_configDirectory[0] &&
                 enginesound::Select(vehicle->m_nModelIndex, g_configDirectory);
             if (vehicle) {
                 WriteDiagnostic(g_engineReady ? "Motor propio cargado para este carro"
@@ -577,9 +587,12 @@ ON_MOD_LOAD() {
                 ? std::fabs(pedal) : std::max(0.0f, pedal);
             enginesound::Update(g_rpm, std::min(1.0f, throttle));
         }
-        const float gas = vehicle ? std::fabs(vehicle->m_fGasPedal) : 0.0f;
-        effects::Update(vehicle, true, g_rpm, std::min(1.0f, gas),
+        CVehicle* effectVehicle = vehicle && vehicle->m_nModelIndex == 411
+            ? vehicle : nullptr;
+        const float gas = effectVehicle ? std::fabs(effectVehicle->m_fGasPedal) : 0.0f;
+        const bool handbrake = effectVehicle ? effectVehicle->bIsHandbrakeOn : false;
+        effects::Update(effectVehicle, true, g_rpm, std::min(1.0f, gas),
             static_cast<int>(g_transmission.CurrentGear()),
-            vehicle ? vehicle->GetSpeedKmh() : 0.0f);
+            effectVehicle ? effectVehicle->GetSpeedKmh() : 0.0f, handbrake);
     };
 }
