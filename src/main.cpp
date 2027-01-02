@@ -696,6 +696,7 @@ ON_MOD_LOAD() {
             static_cast<int>(g_transmission.CurrentGear()),
             effectVehicle ? effectVehicle->GetSpeedKmh() : 0.0f,
             handbrake, surfaceType);
+        // Efectos de cambio sincronizados con la marcha actual.
         shiftfx::Update(effectVehicle != nullptr, static_cast<int>(g_transmission.CurrentGear()));
         static bool skidWasActive = false;
         if (effects::g_skidNow && !skidWasActive)
