@@ -3,6 +3,7 @@
 #include <aml-psdk/game_sa/Events.h>
 #include <aml-psdk/game_sa/audio/AEAudioEntity.h>
 #include <aml-psdk/game_sa/entity/PlayerPed.h>
+#include <aml-psdk/game_sa/entity/Automobile.h>
 #include <aml-psdk/game_sa/entity/Vehicle.h>
 #include <aml-psdk/game_sa/other/HandlingData.h>
 #include <aml-psdk/game_sa/engine/Font.h>
@@ -679,9 +680,15 @@ ON_MOD_LOAD() {
             ? vehicle : nullptr;
         const float gas = effectVehicle ? std::fabs(effectVehicle->m_fGasPedal) : 0.0f;
         const bool handbrake = effectVehicle ? effectVehicle->bIsHandbrakeOn : false;
+        int surfaceType = -1;
+        if (effectVehicle) {
+            surfaceType = static_cast<CAutomobile*>(effectVehicle)
+                ->m_wheelColPoint[1].m_nSurfaceTypeB;
+        }
         effects::Update(effectVehicle, true, g_rpm, std::min(1.0f, gas),
             static_cast<int>(g_transmission.CurrentGear()),
-            effectVehicle ? effectVehicle->GetSpeedKmh() : 0.0f, handbrake);
+            effectVehicle ? effectVehicle->GetSpeedKmh() : 0.0f,
+            handbrake, surfaceType);
         static bool skidWasActive = false;
         if (effects::g_skidNow && !skidWasActive)
             WriteDiagnostic("Derrape disparado");
