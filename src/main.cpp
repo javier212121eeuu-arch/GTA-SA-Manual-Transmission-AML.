@@ -14,9 +14,10 @@
 #include "Transmission.h"
 #include "ShiftSound.h"
 #include "EngineSound.h"
-#include "GarageButton.h"
 #include "Rpm.h"
 #include "Effects.h"
+#include "GarageButton.h"
+#include "EngineStartStop.h"
 
 #include <algorithm>
 #include <chrono>
@@ -617,7 +618,8 @@ ON_MOD_LOAD() {
     InstallVehicleSkiddingHook();
 
     PrepareConfigPath();
-    garage::Install(g_configDirectory);
+    garage::Install();
+    startstop::Install();
     if (g_configDirectory[0]) {
         char wav[700] = {};
         std::snprintf(wav, sizeof(wav), "%s/cambio.wav", g_configDirectory);
