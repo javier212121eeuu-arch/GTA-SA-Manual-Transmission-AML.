@@ -625,7 +625,20 @@ ON_MOD_LOAD() {
             const float pedal = vehicle->m_fGasPedal;
             const float throttle = g_transmission.CurrentGear() == mt::Gear::Reverse
                 ? std::fabs(pedal) : std::max(0.0f, pedal);
-            enginesound::Update(g_rpm, std::min(1.0f, throttle));
+            // Limitador en neutro y en las marchas bajas; la ultima va a tope sin cortar.
+            const int gear = static_cast<int>(g_transmission.CurrentGear());
+            int topGear = 5;
+            if (vehicle->m_pHandlingData) {
+                topGear = std::min(5, static_cast<int>(
+                    vehicle->m_pHandlingData->m_transmissionData.m_nNumberOfGears));
+            }
+            float soundRpm = g_rpm;
+            if (g_transmission.CurrentGear() != mt::Gear::Reverse) {
+                const bool neutral = g_transmission.CurrentGear() == mt::Gear::Neutral;
+                if (!neutral && gear >= topGear) soundRpm = std::min(soundRpm, 0.97f);
+                else if (soundRpm >= 0.95f) soundRpm = 1.0f;
+            }
+            enginesound::Update(soundRpm, std::min(1.0f, throttle));
         }
         CVehicle* effectVehicle = vehicle;
         const float gas = effectVehicle ? std::fabs(effectVehicle->m_fGasPedal) : 0.0f;
