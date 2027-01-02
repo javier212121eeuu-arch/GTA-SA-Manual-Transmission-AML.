@@ -14,6 +14,7 @@
 #include "Transmission.h"
 #include "ShiftSound.h"
 #include "EngineSound.h"
+#include "GarageButton.h"
 #include "Rpm.h"
 #include "Effects.h"
 
@@ -616,6 +617,7 @@ ON_MOD_LOAD() {
     InstallVehicleSkiddingHook();
 
     PrepareConfigPath();
+    garage::Install(g_configDirectory);
     if (g_configDirectory[0]) {
         char wav[700] = {};
         std::snprintf(wav, sizeof(wav), "%s/cambio.wav", g_configDirectory);
@@ -665,6 +667,7 @@ ON_MOD_LOAD() {
             g_engineReady = vehicle && vehicle->m_nModelIndex == 411 &&
                 g_configDirectory[0] &&
                 enginesound::Select(vehicle->m_nModelIndex, g_configDirectory);
+            garage::ApplySelected();
             if (vehicle) {
                 WriteDiagnostic(g_engineReady ? "Motor propio cargado para este carro"
                                               : "Este carro no tiene archivos .gin validos");
