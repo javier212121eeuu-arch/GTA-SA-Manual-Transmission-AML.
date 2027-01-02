@@ -63,23 +63,17 @@ p = Path("src") / M
 p.write_text(p.read_text(encoding="utf-8") + "\nON_ALL_MODS_LOAD() {\n    soundmenu::Install();\n}\n", encoding="utf-8")
 print("Integracion aplicada")
 
+# Motor propio en todos los automoviles que tengan sus .gin
+patch(M, "g_engineReady = vehicle && vehicle->m_nModelIndex == 411 &&", "g_engineReady = vehicle &&")
+patch(M, "vp.pVehicle->m_nModelIndex == 411) {", "vp.pVehicle->IsAutomobile()) {")
+# El motor elegido en el garaje sigue siendo solo del Infernus
+patch(M, "garage::ApplySelected();", "if (vehicle && vehicle->m_nModelIndex == 411) garage::ApplySelected();")
+print("Motores para otros carros aplicados")
 
-# Compatibilidad ampliada sin cambiar el selector del garaje ni EngineStartStop.h.
-def patch_count(name, old, new, expected):
-    p = Path("src") / name
-    content = p.read_text(encoding="utf-8")
-    count = content.count(old)
-    if count != expected:
-        raise SystemExit(f"{name}: se esperaban {expected} coincidencias, hay {count}: {old}")
-    p.write_text(content.replace(old, new), encoding="utf-8")
-
-# Evita desreferenciar SL_IID_VOLUME si OpenSL no expone el simbolo.
-patch("ShiftSound.h", "SLDataLocator_AndroidSimpleBufferQueue input = {",
-      "if (!IdVolume()) return false;\n        SLDataLocator_AndroidSimpleBufferQueue input = {")
-
-# Lista de vehiculos compatibles con motor propio y efectos.
-with (Path("src") / "ShiftSound.h").open("a", encoding="utf-8") as f:
-    f.write(r'''
+# Mismos efectos que el Infernus para deportivos, Solair, Phoenix, tuneables y lowriders
+import re
+S_PATH = Path("src") / "ShiftSound.h"
+S_PATH.write_text(S_PATH.read_text(encoding="utf-8") + '''
 inline bool EsCarroMod(int model) {
     switch (model) {
         case 411: case 415: case 451: case 541: case 506: case 429: case 480: case 477:
@@ -91,63 +85,78 @@ inline bool EsCarroMod(int model) {
             return false;
     }
 }
-''')
+''', encoding="utf-8")
+for name in ("main.cpp", "GarageButton.h", "EngineStartStop.h"):
+    p = Path("src") / name
+    text, n = re.subn(r"((?:\w+(?:\.|->))*\w+)->m_nModelIndex == 411",
+                      r"EsCarroMod(\1->m_nModelIndex)", p.read_text(encoding="utf-8"))
+    if n == 0:
+        raise SystemExit(f"{name}: no se encontro la condicion del Infernus")
+    p.write_text(text, encoding="utf-8")
+    print(f"{name}: {n} condiciones ampliadas")
 
-# Cambia solo las condiciones de motor/efectos; el selector del garaje sigue siendo 411.
-patch_count("main.cpp", "player->m_pVehicle->m_nModelIndex == 411",
-            "EsCarroMod(player->m_pVehicle->m_nModelIndex)", 1)
-patch_count("main.cpp", "vp.pVehicle->m_nModelIndex == 411",
-            "EsCarroMod(vp.pVehicle->m_nModelIndex)", 2)
-patch_count("main.cpp", "g_engineReady = vehicle && vehicle->m_nModelIndex == 411 &&",
-            "g_engineReady = vehicle && EsCarroMod(vehicle->m_nModelIndex) &&", 1)
-patch_count("main.cpp", "garage::ApplySelected();",
-            "if (vehicle && vehicle->m_nModelIndex == 411) garage::ApplySelected();", 1)
-patch_count("main.cpp", "CVehicle* effectVehicle = vehicle && vehicle->m_nModelIndex == 411",
-            "CVehicle* effectVehicle = vehicle && EsCarroMod(vehicle->m_nModelIndex)", 1)
-
-# Sonidos de cambios/turbo personalizados por modelo; si no existen, conserva los generales.
-(Path("src") / "PorCarro.h").write_text(r'''#pragma once
-#include "ShiftFx.h"
-#include "Effects.h"
-#include "EngineSound.h"
+# Cambios y turbo propios de cada carro: sonidos/<carro>/ (si falta, usa los generales)
+Path("src/PorCarro.h").write_text('''#pragma once
 #include <cstdio>
 #include <vector>
 
 namespace porcarro {
-inline int g_lastModel = -1;
-inline std::vector<uint8_t> g_base[4];
-inline bool g_baseSaved = false;
-
 inline void Update(CVehicle* car, const char* configDir) {
+    static int last = 0;
+    static std::vector<uint8_t> base[4];
+    static bool saved = false;
     const int model = car ? car->m_nModelIndex : 0;
-    if (model == g_lastModel) return;
-    g_lastModel = model;
-    std::vector<uint8_t>* clips[4] = {
-        &shiftfx::g_up.pcm, &shiftfx::g_down.pcm,
-        &shiftfx::g_fast.pcm, &effects::g_turbo.pcm
-    };
+    if (!car || model == last) return;
+    last = model;
+    std::vector<uint8_t>* clips[4] = {&shiftfx::g_up.pcm, &shiftfx::g_down.pcm,
+                                      &shiftfx::g_fast.pcm, &effects::g_turbo.pcm};
     static const char* files[4] = {"sube.wav", "baja.wav", "rapido.wav", "turbo.wav"};
-    if (!g_baseSaved) {
-        for (int i = 0; i < 4; ++i) g_base[i] = *clips[i];
-        g_baseSaved = true;
+    if (!saved) {
+        for (int i = 0; i < 4; ++i) base[i] = *clips[i];
+        saved = true;
     }
+    shiftfx::g_up.Stop();
+    shiftfx::g_down.Stop();
+    shiftfx::g_fast.Stop();
+    if (effects::g_turbo.play) effects::g_turbo.Stop();
+    const char* name = enginesound::ModelName(model);
     for (int i = 0; i < 4; ++i) {
-        *clips[i] = g_base[i];
-        if (!car || model == 411 || !configDir || !*configDir) continue;
-        const char* name = enginesound::ModelName(model);
-        if (!name) continue;
+        std::vector<uint8_t> keep;
+        keep.swap(shiftsound::g_pcm);
         char path[700];
-        std::snprintf(path, sizeof(path), "%s/sonidos/%s/%s", configDir, name, files[i]);
-        std::vector<uint8_t> saved = std::move(shiftsound::g_pcm);
-        const bool ok = shiftsound::LoadWav(path);
-        if (ok) *clips[i] = shiftsound::g_pcm;
-        shiftsound::g_pcm = std::move(saved);
+        std::snprintf(path, sizeof(path), "%s/sonidos/%s/%s", configDir, name ? name : "", files[i]);
+        const bool ok = model != 411 && name && shiftsound::LoadWav(path);
+        *clips[i] = ok ? shiftsound::g_pcm : base[i];
+        shiftsound::g_pcm.swap(keep);
     }
 }
 }
 ''', encoding="utf-8")
+patch(M, '#include "Extras.h"', '#include "Extras.h"\n#include "PorCarro.h"')
+patch(M, "extras::Update(effectVehicle);", "porcarro::Update(effectVehicle, g_configDirectory);\n        extras::Update(effectVehicle);")
+print("Sonidos por carro aplicados")
 
-patch(M, '#include "SoundMenu.h"', '#include "SoundMenu.h"\n#include "PorCarro.h"')
-patch(M, "g_lastVehicle = vehicle;",
-      "g_lastVehicle = vehicle;\n            porcarro::Update(vehicle, g_configDirectory);")
-print("Compatibilidad por vehiculo integrada; garaje y EngineStartStop conservados")
+# Dinamica de revoluciones: sube con inercia, cae al cambiar y rebota en el corte
+patch(M, "enginesound::Update(g_rpm, std::min(1.0f, throttle));", '''static float soundRpm = 0.12f;
+            static auto lastTick = std::chrono::steady_clock::now();
+            const auto tick = std::chrono::steady_clock::now();
+            const float dt = std::min(0.05f, std::chrono::duration<float>(tick - lastTick).count());
+            lastTick = tick;
+            const bool shifting = tick < g_shiftCutUntil;
+            const float load = shifting ? 0.0f : std::min(1.0f, throttle);
+            const bool neutral = g_transmission.CurrentGear() == mt::Gear::Neutral;
+            // Patinaje al salir: en marcha corta el motor sube antes que el carro
+            float target = std::max(0.12f, std::min(1.0f,
+                g_rpm + (neutral ? 0.0f : load * 0.18f * (1.0f - g_rpm))));
+            if (shifting) target = std::max(0.12f, soundRpm - 0.30f);
+            const float rate = target > soundRpm ? (neutral ? 6.0f : 4.0f) : (shifting ? 12.0f : 2.5f);
+            soundRpm += (target - soundRpm) * std::min(1.0f, rate * dt);
+            float heard = soundRpm;
+            // Corte de inyeccion: rebote rapido a tope de revoluciones
+            if (load > 0.8f && heard > 0.95f) {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    tick.time_since_epoch()).count();
+                if ((ms / 55) % 2) heard -= 0.07f;
+            }
+            enginesound::Update(heard, load);''')
+print("Dinamica de revoluciones aplicada")
