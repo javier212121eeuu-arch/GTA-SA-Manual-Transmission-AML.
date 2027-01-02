@@ -478,6 +478,39 @@ namespace {
         return true;
     }
 
+    using VehicleSkiddingFn = void (*)(CAEVehicleAudioEntity*, cVehicleParams&);
+    VehicleSkiddingFn g_originalProcessVehicleSkidding = nullptr;
+
+    void HookProcessVehicleSkidding(CAEVehicleAudioEntity* self, cVehicleParams& vp) {
+        CPlayerPed* player = FindPlayerPed(-1);
+        if (vp.pVehicle && player &&
+            player->m_pVehicle == vp.pVehicle &&
+            vp.pVehicle->m_nModelIndex == 411 &&
+            effects::g_skidNow) {
+            self->m_skidSound.StopSound();
+            return;
+        }
+        if (g_originalProcessVehicleSkidding)
+            g_originalProcessVehicleSkidding(self, vp);
+    }
+
+    bool InstallVehicleSkiddingHook() {
+        constexpr const char* symbol =
+            "_ZN21CAEVehicleAudioEntity22ProcessVehicleSkiddingER14cVehicleParams";
+        void* address = GetMainLibrarySymbol(symbol);
+        void* trampoline = nullptr;
+        if (!address || !aml->Hook(address,
+            reinterpret_cast<void*>(HookProcessVehicleSkidding), &trampoline) ||
+            !trampoline) {
+            WriteDiagnostic("ERROR: no se pudo instalar ProcessVehicleSkidding");
+            return false;
+        }
+        g_originalProcessVehicleSkidding =
+            reinterpret_cast<VehicleSkiddingFn>(trampoline);
+        WriteDiagnostic("Hook ProcessVehicleSkidding instalado");
+        return true;
+    }
+
     void HandleTouch(int actionType, int trackNum, int x, int y) {
         CPlayerPed* player = GetPlayerDrivingCar();
         if (!player) {
@@ -579,6 +612,7 @@ ON_MOD_LOAD() {
     WriteDiagnostic("Evento tactil registrado");
     InstallTransmissionHook();
     InstallPlayerVehicleEngineHook();
+    InstallVehicleSkiddingHook();
 
     PrepareConfigPath();
     if (g_configDirectory[0]) {
@@ -648,5 +682,9 @@ ON_MOD_LOAD() {
         effects::Update(effectVehicle, true, g_rpm, std::min(1.0f, gas),
             static_cast<int>(g_transmission.CurrentGear()),
             effectVehicle ? effectVehicle->GetSpeedKmh() : 0.0f, handbrake);
+        static bool skidWasActive = false;
+        if (effects::g_skidNow && !skidWasActive)
+            WriteDiagnostic("Derrape disparado");
+        skidWasActive = effects::g_skidNow;
     };
 }
