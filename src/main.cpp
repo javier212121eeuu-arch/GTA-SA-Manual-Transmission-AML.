@@ -18,6 +18,7 @@
 #include "Effects.h"
 #include "GarageButton.h"
 #include "EngineStartStop.h"
+#include "ShiftFx.h"
 
 #include <algorithm>
 #include <chrono>
@@ -620,6 +621,7 @@ ON_MOD_LOAD() {
     PrepareConfigPath();
     garage::Install();
     startstop::Install();
+    shiftfx::Install();
     if (g_configDirectory[0]) {
         char wav[700] = {};
         std::snprintf(wav, sizeof(wav), "%s/cambio.wav", g_configDirectory);
@@ -694,6 +696,7 @@ ON_MOD_LOAD() {
             static_cast<int>(g_transmission.CurrentGear()),
             effectVehicle ? effectVehicle->GetSpeedKmh() : 0.0f,
             handbrake, surfaceType);
+        shiftfx::Update(effectVehicle != nullptr, static_cast<int>(g_transmission.CurrentGear()));
         static bool skidWasActive = false;
         if (effects::g_skidNow && !skidWasActive)
             WriteDiagnostic("Derrape disparado");
