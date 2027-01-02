@@ -71,7 +71,7 @@ namespace effects {
 
     // Llamar una vez por frame. car = nullptr si el jugador no va en un automovil.
     inline void Update(void* car, bool sporty, float rpm, float throttle, int gear,
-                       float speedKmh) {
+                       float speedKmh, bool handbrake) {
         static float lastThrottle = 0.0f;
         static int lastGear = 0;
         static long long nitroEnd = 0, skidEnd = 0, lastFrame = 0;
@@ -108,7 +108,8 @@ namespace effects {
         nitro = nitroNow;
 
         // Aproximacion: arranque en primera a fondo y a poca velocidad.
-        const bool skidNow = gear == 1 && throttle > 0.9f && speedKmh < 25.0f;
+        const bool skidNow = (gear == 1 && throttle > 0.9f &&
+            speedKmh < 45.0f) || (handbrake && speedKmh > 20.0f);
         if (skidNow && (!skid || now >= skidEnd)) {
             g_skid.Play();
             skidEnd = now + g_skid.Ms();
