@@ -101,7 +101,7 @@ struct Voice {
             if (std::fabs(sweep->cycleRpm[i] - rpm) < std::fabs(sweep->cycleRpm[best] - rpm)) best = i;
         seed = seed * 1103515245u + 12345u;
         // Arriba se varia mas entre ciclos para que una marcha larga no suene fija.
-        const int spread = rpm > sweep->hi * 0.8f ? 5 : 2;
+        const int spread = 1;
         int i = std::max(1, std::min(n - 1, best + static_cast<int>((seed >> 16) % (2 * spread + 1)) - spread));
         if (i == avoid) i = i > 1 ? i - 1 : i + 1;
         return i;
