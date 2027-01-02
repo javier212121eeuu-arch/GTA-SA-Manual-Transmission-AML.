@@ -2,7 +2,7 @@ name: Build Manual Transmission AML
 
 on:
   push:
-    branches: [main]
+    branches: [main, garaje]
   pull_request:
   workflow_dispatch:
 
