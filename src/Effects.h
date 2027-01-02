@@ -152,7 +152,7 @@ namespace effects {
                 activeSkidClip = dirt ? 4 : nextSkidClip;
                 if (!dirt) nextSkidClip = (nextSkidClip + 1) % 4;
                 g_skids[activeSkidClip].Play();
-                skidEnd = now + std::max(1LL, g_skids[activeSkidClip].Ms());
+                skidEnd = now + (g_skids[activeSkidClip].Ms() > 0 ? g_skids[activeSkidClip].Ms() : 1LL);
             } else if (now >= skidEnd) {
                 StopSkidClips();
                 if (dirt) {
